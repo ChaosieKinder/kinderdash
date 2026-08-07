@@ -93,6 +93,13 @@ abstract class TileWidget(
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
+                // Keeps content clear of the LAUNCHER's rounded corners, which are not the card's.
+                // Android 12+ clips a widget's content to a system corner radius — up to 28dp on
+                // some launchers — so text sitting flush to the widget bounds loses its first
+                // characters to the arc. The full-page widget never hit this because its outer
+                // padding is 14dp; these tiles had none, and the title is the topmost, leftmost
+                // thing in them. One-cell placements can afford less, and have no title to lose.
+                .padding(if (oneCellTall) 4.dp else 12.dp)
                 .clickable(actionRunCallback<RefreshWidgetAction>())
         ) {
             // No card behind the title — it reads as a label on the wallpaper rather than a UI
@@ -100,7 +107,7 @@ abstract class TileWidget(
             // six boxes stuck on it. Dropped entirely when there is only one row to give.
             if (!oneCellTall) {
                 Row(
-                    modifier = GlanceModifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    modifier = GlanceModifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -150,7 +157,16 @@ abstract class TileWidget(
                         // placement would just lose it. Plex carries five rows once library totals
                         // land, in a card the user is free to resize down.
                         LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-                            item { TileBody(tile.status) }
+                            item {
+                                // The Column is load-bearing, not decoration. TileBody emits one
+                                // child PER metric or per calendar day, and a Glance `item` lays
+                                // multiple children out stacked like a Box — so without this the
+                                // calendar's seven day rows render on top of each other. Tiles with
+                                // a single metric (Uptime Kuma) hide the bug completely.
+                                Column(modifier = GlanceModifier.fillMaxWidth()) {
+                                    TileBody(tile.status)
+                                }
+                            }
                         }
                     }
                 }
