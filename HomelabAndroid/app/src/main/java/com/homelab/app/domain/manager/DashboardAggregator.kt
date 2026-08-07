@@ -38,8 +38,10 @@ import javax.inject.Singleton
  * Three properties it has to hold, all of which follow from being on a refresh cycle rather than a
  * screen the user is looking at:
  *
- *  - **Cheap.** Every call here is a repository `getSummary()`-style path — one request each. The
- *    heavyweight `getDashboard()` calls exist for the detail screens and must never be used here.
+ *  - **Cheap.** Every call here is a repository `getSummary()`-style path. The heavyweight
+ *    `getDashboard()` calls exist for the detail screens and must never be used here. Mostly that
+ *    means one request per tile; Plex is the exception, because library counts can only come from
+ *    a per-section request, and it keeps them to the empty `X-Plex-Container-Size=0` form.
  *  - **Failure-isolated.** One dead service degrades one tile. A widget that goes blank because
  *    Plex is restarting is worse than useless, because it hides the services that *are* fine.
  *  - **Bounded.** Every tile is under a timeout, so a black-holed host can't leave the widget
@@ -103,19 +105,23 @@ class DashboardAggregator @Inject constructor(
     private suspend fun uptimeKumaTile(): DashboardTile =
         tile(DashboardTileKey.UPTIME_KUMA, ServiceType.UPTIME_KUMA) { instance ->
             val summary = uptimeKuma.getSummary(instance.id)
-            // Reported as "down" rather than "up": the widget exists to surface problems, and a
-            // count of 0 is the shape the eye should skip over.
             val down = (summary.totalCount - summary.upCount).coerceAtLeast(0)
             listOf(
                 TileMetric(
-                    label = "Down",
-                    value = down,
-                    severity = if (down > 0) TileSeverity.DANGER else TileSeverity.GOOD
-                ),
-                TileMetric(
                     label = "Monitors up",
                     value = summary.upCount,
-                    severity = TileSeverity.NEUTRAL,
+                    // One row, not two. "20/20" already states that nothing is down, so a separate
+                    // "Down 0" was the same fact printed twice — and the zero row was the one the
+                    // eye landed on. The colour carries what that row used to say.
+                    //
+                    // One down is a service to go and look at. Two or more is rarely two unrelated
+                    // services: it's a host, a network, or the reverse proxy, so it's the case
+                    // worth escalating to red.
+                    severity = when (down) {
+                        0 -> TileSeverity.GOOD
+                        1 -> TileSeverity.WARNING
+                        else -> TileSeverity.DANGER
+                    },
                     percent = if (summary.totalCount > 0)
                         (summary.upCount * 100) / summary.totalCount else null,
                     suffix = "/${summary.totalCount}"
@@ -126,11 +132,18 @@ class DashboardAggregator @Inject constructor(
     private suspend fun plexTile(): DashboardTile =
         tile(DashboardTileKey.PLEX, ServiceType.PLEX) { instance ->
             val summary = plex.getSummary(instance.id)
-            listOf(
-                TileMetric("Streams", summary.activeStreams, TileSeverity.NEUTRAL),
-                TileMetric("Playing", summary.playingStreams, TileSeverity.NEUTRAL),
-                TileMetric("Transcoding", summary.transcodingStreams, TileSeverity.NEUTRAL)
-            )
+            buildList {
+                add(TileMetric("Streams", summary.activeStreams, TileSeverity.NEUTRAL))
+                add(TileMetric("Playing", summary.playingStreams, TileSeverity.NEUTRAL))
+                add(TileMetric("Transcoding", summary.transcodingStreams, TileSeverity.NEUTRAL))
+                // Library totals sit below the streams: the streams answer "what is happening now",
+                // which is what a glance is usually for, and the counts answer "what is in there",
+                // which is slower-moving. Empty when the section walk failed, so a Plex that only
+                // half-answers still shows its streams rather than degrading the whole tile.
+                summary.libraries.forEach {
+                    add(TileMetric(it.label, it.itemCount, TileSeverity.NEUTRAL))
+                }
+            }
         }
 
     private suspend fun seerrTile(): DashboardTile =

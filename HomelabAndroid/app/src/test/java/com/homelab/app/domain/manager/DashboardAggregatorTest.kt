@@ -13,6 +13,7 @@ import com.homelab.app.data.repository.KomodoDashboardData
 import com.homelab.app.data.repository.KomodoRepository
 import com.homelab.app.data.repository.KomodoResourceSummary
 import com.homelab.app.data.repository.MediaArrRepository
+import com.homelab.app.data.repository.PlexLibraryTally
 import com.homelab.app.data.repository.PlexRepository
 import com.homelab.app.data.repository.PlexSummary
 import com.homelab.app.data.repository.SeerrSummary
@@ -108,24 +109,71 @@ class DashboardAggregatorTest {
         assertFalse(state.allUnavailable)
     }
 
+    /** The tile is one row now, so the row itself is what every uptime assertion is about. */
+    private suspend fun monitorsUp(upCount: Int, totalCount: Int) = run {
+        coEvery { uptimeKuma.getSummary(any()) } returns UptimeKumaSummary(upCount, totalCount)
+        metric(aggregator().load(0L).tiles, DashboardTileKey.UPTIME_KUMA, "Monitors up")
+    }
+
     @Test
-    fun `uptime kuma reports down count, derived from total minus up`() = runTest {
+    fun `uptime kuma reports monitors up over total, with no separate down row`() = runTest {
         happyPath()
-        coEvery { uptimeKuma.getSummary(any()) } returns UptimeKumaSummary(upCount = 9, totalCount = 12)
 
-        val down = metric(aggregator().load(0L).tiles, DashboardTileKey.UPTIME_KUMA, "Down")
+        val row = monitorsUp(upCount = 9, totalCount = 12)
 
-        assertEquals(3, down.value)
-        assertEquals(TileSeverity.DANGER, down.severity)
+        assertEquals(9, row.value)
+        assertEquals("/12", row.suffix)
+        assertEquals(75, row.percent)
+
+        // The whole reason the row was collapsed: "9/12" already says three are down.
+        val metrics = (aggregator().load(0L).tiles
+            .single { it.key == DashboardTileKey.UPTIME_KUMA }.status as TileStatus.Ready).metrics
+        assertEquals(1, metrics.size)
+    }
+
+    @Test
+    fun `all monitors up is good`() = runTest {
+        happyPath()
+
+        assertEquals(TileSeverity.GOOD, monitorsUp(upCount = 20, totalCount = 20).severity)
+    }
+
+    @Test
+    fun `a single monitor down warns rather than alarms`() = runTest {
+        // One service is something to go and look at; it is not the shape of a host or network
+        // failure, which is what red is being saved for.
+        happyPath()
+
+        assertEquals(TileSeverity.WARNING, monitorsUp(upCount = 19, totalCount = 20).severity)
+        assertFalse(aggregator().load(0L).hasProblem)
+    }
+
+    @Test
+    fun `two or more monitors down is danger`() = runTest {
+        happyPath()
+
+        assertEquals(TileSeverity.DANGER, monitorsUp(upCount = 18, totalCount = 20).severity)
+        assertTrue(aggregator().load(0L).hasProblem)
     }
 
     @Test
     fun `down count never goes negative if up exceeds total`() = runTest {
         // Defensive: the two numbers come from separate metric lines and could disagree mid-scrape.
+        // A negative "down" must not fall through to DANGER.
         happyPath()
-        coEvery { uptimeKuma.getSummary(any()) } returns UptimeKumaSummary(upCount = 13, totalCount = 12)
 
-        assertEquals(0, metric(aggregator().load(0L).tiles, DashboardTileKey.UPTIME_KUMA, "Down").value)
+        assertEquals(TileSeverity.GOOD, monitorsUp(upCount = 13, totalCount = 12).severity)
+    }
+
+    @Test
+    fun `a monitorless kuma draws no bar`() = runTest {
+        // Nothing to be a percentage of. The widget only draws a bar where percent is non-null.
+        happyPath()
+
+        val row = monitorsUp(upCount = 0, totalCount = 0)
+
+        assertEquals(null, row.percent)
+        assertEquals(TileSeverity.GOOD, row.severity)
     }
 
     @Test
@@ -190,6 +238,41 @@ class DashboardAggregatorTest {
 
         assertEquals(TileSeverity.WARNING, metric(state.tiles, DashboardTileKey.HOME_ASSISTANT, "Unavailable").severity)
         assertFalse(state.hasProblem)
+    }
+
+    @Test
+    fun `plex library tallies land under the stream counts`() = runTest {
+        happyPath()
+        coEvery { plex.getSummary(any()) } returns PlexSummary(
+            activeStreams = 2, playingStreams = 1, transcodingStreams = 0,
+            libraries = listOf(PlexLibraryTally("Movies", 1_284), PlexLibraryTally("Series", 212))
+        )
+
+        val metrics = (aggregator().load(0L).tiles
+            .single { it.key == DashboardTileKey.PLEX }.status as TileStatus.Ready).metrics
+
+        // Order matters: what is happening now first, what is in there second.
+        assertEquals(
+            listOf("Streams", "Playing", "Transcoding", "Movies", "Series"),
+            metrics.map { it.label }
+        )
+        assertEquals(1_284, metrics.single { it.label == "Movies" }.value)
+        assertEquals(212, metrics.single { it.label == "Series" }.value)
+        // Counts are facts, not conditions — nothing here should tint the tile.
+        assertTrue(metrics.all { it.severity == TileSeverity.NEUTRAL })
+    }
+
+    @Test
+    fun `plex without library counts still reports its streams`() = runTest {
+        // getSummary swallows a failed section walk, so the tile must not depend on one.
+        happyPath()
+        coEvery { plex.getSummary(any()) } returns PlexSummary(3, 3, 1)
+
+        val metrics = (aggregator().load(0L).tiles
+            .single { it.key == DashboardTileKey.PLEX }.status as TileStatus.Ready).metrics
+
+        assertEquals(listOf("Streams", "Playing", "Transcoding"), metrics.map { it.label })
+        assertEquals(3, metrics.single { it.label == "Streams" }.value)
     }
 
     @Test
