@@ -18,8 +18,7 @@ class KinderDashWidgetReceiver : GlanceAppWidgetReceiver() {
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        DashboardRefreshWorker.schedule(context)
-        SlowFactsRefreshWorker.schedule(context)
+        scheduleWidgetWork(context)
         // Periodic work does not run immediately on enqueue, so without this the first widget would
         // sit empty for up to 15 minutes — and a whole day for the slow-tier figures.
         DashboardRefreshWorker.refreshNow(context)
@@ -37,8 +36,7 @@ class KinderDashWidgetReceiver : GlanceAppWidgetReceiver() {
         // ever placed. An app update, a force-stop, or anything that drops the WorkManager schedule
         // would otherwise leave an already-placed widget permanently stale with no way back short of
         // removing and re-adding it. schedule() uses KEEP, so this is idempotent.
-        DashboardRefreshWorker.schedule(context)
-        SlowFactsRefreshWorker.schedule(context)
+        scheduleWidgetWork(context)
 
         // Safe to refresh here because updatePeriodMillis is 0 — the system doesn't drive onUpdate
         // on a timer, so this only runs on explicit update requests and restores.
@@ -51,8 +49,12 @@ class KinderDashWidgetReceiver : GlanceAppWidgetReceiver() {
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
-        DashboardRefreshWorker.cancel(context)
-        SlowFactsRefreshWorker.cancel(context)
+        // Only when nothing of any kind is left — the per-service widgets read the same snapshot,
+        // so removing the full-page one must not stop refreshing for them.
+        if (!anyWidgetPlaced(context)) {
+            DashboardRefreshWorker.cancel(context)
+            SlowFactsRefreshWorker.cancel(context)
+        }
     }
 }
 

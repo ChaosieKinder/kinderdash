@@ -1878,6 +1878,12 @@
     <string name="truenas_no_pools">No pools returned by TrueNAS.</string>
     <string name="truenas_no_disks">No disks returned by TrueNAS.</string>
     <string name="kinderdash_widget_description">Homelab status at a glance</string>
+    <string name="kinderdash_calendar_widget_description">This week\'s TV, one row per day</string>
+    <string name="kinderdash_uptime_widget_description">How many monitors are up</string>
+    <string name="kinderdash_plex_widget_description">Plex streams and library totals</string>
+    <string name="kinderdash_homeassistant_widget_description">Home Assistant lights and entities</string>
+    <string name="kinderdash_nextcloud_widget_description">Nextcloud storage and files</string>
+    <string name="kinderdash_transmission_widget_description">Transmission torrents and errors</string>
     <string name="service_grafana">Grafana</string>
     <string name="service_home_assistant">Home Assistant</string>
     <string name="service_nextcloud">Nextcloud</string>

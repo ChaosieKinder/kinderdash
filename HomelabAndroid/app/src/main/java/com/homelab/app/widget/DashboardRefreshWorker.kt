@@ -1,7 +1,6 @@
 package com.homelab.app.widget
 
 import android.content.Context
-import androidx.glance.appwidget.updateAll
 import androidx.hilt.work.HiltWorker
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -45,7 +44,8 @@ class DashboardRefreshWorker @AssistedInject constructor(
             val slowFacts = slowFactsStore.load() ?: SlowFacts()
             val state = aggregator.load(System.currentTimeMillis(), slowFacts)
             snapshotStore.save(state)
-            KinderDashWidget().updateAll(applicationContext)
+            // Every widget, full-page and per-service alike — they all render this one snapshot.
+            TileWidget.updateAllWidgets(applicationContext)
             Result.success()
         } catch (error: Exception) {
             // Individual services failing is already handled inside the aggregator, so reaching

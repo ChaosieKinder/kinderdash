@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Single-tile widget. Sized to be placed small and resized up, unlike the full-page widget which
+  sets a large minimum on purpose.
+
+  updatePeriodMillis is 0 for the same reason as every widget here: refreshing is WorkManager's job
+  (DashboardRefreshWorker + SlowFactsRefreshWorker). The AppWidget framework's own period is capped
+  at 30 minutes and ignores network constraints, so using both would mean two schedules fighting.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="140dp"
+    android:minHeight="150dp"
+    android:targetCellWidth="2"
+    android:targetCellHeight="3"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="110dp"
+    android:maxResizeWidth="640dp"
+    android:maxResizeHeight="640dp"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:description="@string/kinderdash_transmission_widget_description"
+    android:initialLayout="@layout/glance_default_loading_layout"
+    android:updatePeriodMillis="0" />
