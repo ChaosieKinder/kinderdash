@@ -1,19 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Single-tile widget. Sized to be placed small and resized up, unlike the full-page widget which
-  sets a large minimum on purpose.
+  Single-tile widget, resizable down to 1x1.
+
+  minWidth/minHeight are the launcher's one-cell figures (40dp), NOT the size this is meant to be
+  used at — they set the floor the resize handles can reach. targetCellWidth/Height is the size it
+  is actually offered at: 2x1, one row of one figure, which is what the picker will place.
+
+  The tile's own heading is drawn outside the card by TileWidget, so a one-cell-tall placement
+  spends all of its height on the number rather than half of it on a title.
 
   updatePeriodMillis is 0 for the same reason as every widget here: refreshing is WorkManager's job
   (DashboardRefreshWorker + SlowFactsRefreshWorker). The AppWidget framework's own period is capped
   at 30 minutes and ignores network constraints, so using both would mean two schedules fighting.
 -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:minWidth="140dp"
-    android:minHeight="110dp"
+    android:minWidth="40dp"
+    android:minHeight="40dp"
     android:targetCellWidth="2"
-    android:targetCellHeight="2"
-    android:minResizeWidth="110dp"
-    android:minResizeHeight="80dp"
+    android:targetCellHeight="1"
+    android:minResizeWidth="40dp"
+    android:minResizeHeight="40dp"
     android:maxResizeWidth="640dp"
     android:maxResizeHeight="640dp"
     android:resizeMode="horizontal|vertical"
