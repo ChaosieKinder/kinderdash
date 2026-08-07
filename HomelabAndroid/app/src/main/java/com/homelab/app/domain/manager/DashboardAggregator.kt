@@ -15,6 +15,9 @@ import com.homelab.app.domain.model.DashboardState
 import com.homelab.app.domain.model.ServiceInstance
 import com.homelab.app.domain.model.DashboardTile
 import com.homelab.app.domain.model.DashboardTileKey
+import com.homelab.app.domain.model.LibraryTally
+import com.homelab.app.domain.model.NextcloudFacts
+import com.homelab.app.domain.model.SlowFacts
 import com.homelab.app.domain.model.TileMetric
 import com.homelab.app.domain.model.TileSeverity
 import com.homelab.app.domain.model.TileStatus
@@ -61,15 +64,22 @@ class DashboardAggregator @Inject constructor(
 
 ) {
 
-    suspend fun load(nowMillis: Long): DashboardState = coroutineScope {
+    /**
+     * The fast tier: everything that is worth a request every fifteen minutes.
+     *
+     * [slowFacts] supplies the figures that are not — they come from the daily tier's cache rather
+     * than the network. Passed in rather than read from storage here so this stays a pure fan-in
+     * over repositories, testable without a DataStore.
+     */
+    suspend fun load(nowMillis: Long, slowFacts: SlowFacts = SlowFacts()): DashboardState = coroutineScope {
         // Parallel: the slowest service sets the refresh time, not the sum of all of them.
         val tiles = listOf(
             // Calendar first: it's the tallest tile and the one most worth landing on.
             async { calendarTile() },
             async { uptimeKumaTile() },
-            async { plexTile() },
+            async { plexTile(slowFacts.plexLibraries) },
             async { homeAssistantTile() },
-            async { nextcloudTile() },
+            async { nextcloudTile(slowFacts.nextcloud) },
             async { transmissionTile() }
         ).map { it.await() }
 
@@ -129,20 +139,20 @@ class DashboardAggregator @Inject constructor(
             )
         }
 
-    private suspend fun plexTile(): DashboardTile =
+    /**
+     * Streams fresh, library totals from [libraries] — the one tile that straddles both tiers, and
+     * the reason the split is per-figure rather than per-service.
+     */
+    private suspend fun plexTile(libraries: List<LibraryTally>): DashboardTile =
         tile(DashboardTileKey.PLEX, ServiceType.PLEX) { instance ->
             val summary = plex.getSummary(instance.id)
             buildList {
                 add(TileMetric("Streams", summary.activeStreams, TileSeverity.NEUTRAL))
                 add(TileMetric("Playing", summary.playingStreams, TileSeverity.NEUTRAL))
                 add(TileMetric("Transcoding", summary.transcodingStreams, TileSeverity.NEUTRAL))
-                // Library totals sit below the streams: the streams answer "what is happening now",
-                // which is what a glance is usually for, and the counts answer "what is in there",
-                // which is slower-moving. Empty when the section walk failed, so a Plex that only
-                // half-answers still shows its streams rather than degrading the whole tile.
-                summary.libraries.forEach {
-                    add(TileMetric(it.label, it.itemCount, TileSeverity.NEUTRAL))
-                }
+                // Below the streams: "what is happening now" reads first, "what is in there"
+                // second. Empty until the first slow run lands, which is seconds after placement.
+                libraries.forEach { add(TileMetric(it.label, it.itemCount, TileSeverity.NEUTRAL)) }
             }
         }
 
@@ -189,29 +199,43 @@ class DashboardAggregator @Inject constructor(
             )
         }
 
-    private suspend fun nextcloudTile(): DashboardTile =
-        tile(DashboardTileKey.NEXTCLOUD, ServiceType.NEXTCLOUD) { instance ->
-            val summary = nextcloud.getSummary(instance.id)
-            buildList {
-                // serverinfo reports free bytes with no matching total, so the denominator has to
-                // be supplied by hand. usedPercentOrNull rejects values that cannot be true.
-                usedPercentOrNull(freeGb = summary.freeSpaceGb, capacityGb = instance.storageCapacityGb)?.let { used ->
-                    add(
-                        TileMetric(
-                            label = "Storage",
-                            value = used,
-                            severity = when {
-                                used >= 90 -> TileSeverity.DANGER
-                                used >= 75 -> TileSeverity.WARNING
-                                else -> TileSeverity.GOOD
-                            },
-                            percent = used,
-                            suffix = "%"
-                        )
-                    )
-                }
-                add(TileMetric("Free", summary.freeSpaceGb, TileSeverity.NEUTRAL, suffix = "GB"))
-                add(TileMetric("Files", summary.numFiles.toInt(), TileSeverity.NEUTRAL))
+    /**
+     * Entirely slow-tier: a disk does not meaningfully change in fifteen minutes.
+     *
+     * The percentage is still computed *here* rather than cached, because it depends on the
+     * hand-entered capacity on the instance — caching it would mean editing that number in settings
+     * had no effect for a day.
+     */
+    private suspend fun nextcloudTile(facts: NextcloudFacts?): DashboardTile =
+        cachedTile(DashboardTileKey.NEXTCLOUD, ServiceType.NEXTCLOUD) { instance ->
+            if (facts == null) {
+                // Only before the first daily run lands. Placement kicks one off immediately, so
+                // this is a seconds-long window, not a day-long one.
+                TileStatus.Unavailable("Waiting for the first daily refresh")
+            } else {
+                TileStatus.Ready(
+                    buildList {
+                        // serverinfo reports free bytes with no matching total, so the denominator
+                        // has to be supplied by hand. usedPercentOrNull rejects impossible values.
+                        usedPercentOrNull(freeGb = facts.freeSpaceGb, capacityGb = instance.storageCapacityGb)?.let { used ->
+                            add(
+                                TileMetric(
+                                    label = "Storage",
+                                    value = used,
+                                    severity = when {
+                                        used >= 90 -> TileSeverity.DANGER
+                                        used >= 75 -> TileSeverity.WARNING
+                                        else -> TileSeverity.GOOD
+                                    },
+                                    percent = used,
+                                    suffix = "%"
+                                )
+                            )
+                        }
+                        add(TileMetric("Free", facts.freeSpaceGb, TileSeverity.NEUTRAL, suffix = "GB"))
+                        add(TileMetric("Files", facts.numFiles.toInt(), TileSeverity.NEUTRAL))
+                    }
+                )
             }
         }
 
@@ -319,6 +343,90 @@ class DashboardAggregator @Inject constructor(
     }
 
     /**
+     * The daily tier: the figures that do not justify a request every fifteen minutes.
+     *
+     * [previous] is carried in so a failed run *keeps* the last good numbers instead of blanking
+     * them. A day-old library count is right almost all of the time; an empty one never is. That
+     * also makes the return value's [SlowFacts.generatedAtMillis] meaningful — it only advances
+     * when something was actually refreshed, so the caller can tell a real run from a wasted one.
+     */
+    suspend fun loadSlowFacts(nowMillis: Long, previous: SlowFacts = SlowFacts()): SlowFacts =
+        coroutineScope {
+            val plexDef = async {
+                slowValue(ServiceType.PLEX) { instance ->
+                    plex.getLibraryTallies(instance.id).map { LibraryTally(it.label, it.itemCount) }
+                }
+            }
+            val nextcloudDef = async {
+                slowValue(ServiceType.NEXTCLOUD) { instance ->
+                    val summary = nextcloud.getSummary(instance.id)
+                    NextcloudFacts(freeSpaceGb = summary.freeSpaceGb, numFiles = summary.numFiles)
+                }
+            }
+
+            val plexLibraries = plexDef.await()
+            val nextcloudFacts = nextcloudDef.await()
+            val refreshedAnything = plexLibraries != null || nextcloudFacts != null
+
+            SlowFacts(
+                plexLibraries = plexLibraries ?: previous.plexLibraries,
+                nextcloud = nextcloudFacts ?: previous.nextcloud,
+                generatedAtMillis = if (refreshedAnything) nowMillis else previous.generatedAtMillis
+            )
+        }
+
+    /**
+     * Resolves [type] and fetches one slow figure, or null if anything went wrong.
+     *
+     * Null means "keep what we had" to the caller, which is why every failure — unconfigured,
+     * unreachable, timed out — collapses to the same answer. The timeout is far longer than the
+     * fast tier's: this runs once a day in the background, and the Plex section walk over a slow
+     * link legitimately takes longer than a tile refresh is allowed to.
+     */
+    private suspend fun <T> slowValue(
+        type: ServiceType,
+        fetch: suspend (instance: ServiceInstance) -> T
+    ): T? {
+        return try {
+            val instance = serviceInstances.getPreferredInstance(type) ?: return null
+            withTimeout(SLOW_TIER_TIMEOUT_MS) { fetch(instance) }
+        } catch (error: TimeoutCancellationException) {
+            Logger.w(TAG, "${type.displayName} slow refresh timed out after ${SLOW_TIER_TIMEOUT_MS}ms")
+            null
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Logger.w(TAG, "${type.displayName} slow refresh failed: ${error.message}")
+            null
+        }
+    }
+
+    /**
+     * A tile whose numbers come from the slow-tier cache rather than the network.
+     *
+     * No timeout and no failure isolation, because there is no request to time out. Instance
+     * resolution still goes through the same path, so an unconfigured service renders identically
+     * whichever tier it belongs to.
+     */
+    private suspend fun cachedTile(
+        key: DashboardTileKey,
+        type: ServiceType,
+        build: (instance: ServiceInstance) -> TileStatus
+    ): DashboardTile {
+        val instance = try {
+            serviceInstances.getPreferredInstance(type)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Logger.w(TAG, "Could not resolve ${type.displayName} instance: ${error.message}")
+            null
+        }
+
+        if (instance == null) return DashboardTile(key, type.displayName, TileStatus.NotConfigured)
+        return DashboardTile(key, instance.label.ifBlank { type.displayName }, build(instance))
+    }
+
+    /**
      * Resolves the preferred instance for [type], runs [fetch] against it under a timeout, and
      * converts any failure into a degraded tile rather than letting it escape.
      */
@@ -378,6 +486,13 @@ class DashboardAggregator @Inject constructor(
          * quickly instead of stalling the refresh.
          */
         const val PER_TILE_TIMEOUT_MS = 8_000L
+
+        /**
+         * Far longer than [PER_TILE_TIMEOUT_MS]: the slow tier runs once a day in the background
+         * with nobody waiting on it, and Plex's per-section walk over a slow link legitimately
+         * takes longer than a tile refresh may.
+         */
+        const val SLOW_TIER_TIMEOUT_MS = 45_000L
 
         /** Yesterday plus today plus five ahead — seven columns. */
         const val CALENDAR_DAYS_BEFORE = 1

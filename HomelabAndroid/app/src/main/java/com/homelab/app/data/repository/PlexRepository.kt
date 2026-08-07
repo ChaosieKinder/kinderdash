@@ -31,15 +31,7 @@ data class PlexSummary(
     /** Sessions actually playing right now — usually the more interesting number. */
     val playingStreams: Int,
     /** Sessions the server is transcoding, i.e. the ones costing it CPU. */
-    val transcodingStreams: Int,
-    /**
-     * How much is in the libraries, folded to one entry per media type.
-     *
-     * Empty when the section walk failed or returned nothing — the caller is expected to render the
-     * stream counts regardless, so a Plex that answers `status/sessions` but not `library/sections`
-     * still produces a useful tile.
-     */
-    val libraries: List<PlexLibraryTally> = emptyList()
+    val transcodingStreams: Int
 )
 
 /**
@@ -189,41 +181,39 @@ class PlexRepository @Inject constructor(
     }
 
     /**
-     * The widget's slice: current streams, plus what is in the libraries.
+     * One request, for callers that only need the stream counts.
      *
      * [getDashboard] also carries this information, but it fans out to five endpoints — including
-     * recently-added and watch history, and a per-show episode count on top of the section walk.
-     * That is far too heavy for a refresh cycle. This is sessions plus [getLibraryTallies], run
-     * together, and the tallies degrade to empty rather than failing the call.
+     * libraries-with-sizes, which walks every library section. That is far too heavy to run on a
+     * fifteen-minute cycle just to learn how many people are watching. This hits the sessions
+     * endpoint and nothing else.
+     *
+     * Library totals are deliberately *not* here: they move on a scale of days, so they are fetched
+     * separately by [getLibraryTallies] on the slow tier. See `SlowFacts`.
      */
-    suspend fun getSummary(instanceId: String): PlexSummary = coroutineScope {
-        // Started first so the section walk overlaps the sessions request rather than following it.
-        val librariesDef = async {
-            runCatching { getLibraryTallies(instanceId) }.getOrDefault(emptyList())
-        }
+    suspend fun getSummary(instanceId: String): PlexSummary {
         val sessions = getActiveSessions(instanceId)
-
-        PlexSummary(
+        return PlexSummary(
             activeStreams = sessions.size,
             playingStreams = sessions.count { it.playerState.equals("playing", ignoreCase = true) },
-            transcodingStreams = sessions.count { it.isTranscoding },
-            libraries = librariesDef.await()
+            transcodingStreams = sessions.count { it.isTranscoding }
         )
     }
 
     /**
-     * Item counts per media type, cheaply enough to run on the widget's refresh cycle.
+     * Item counts per media type. The expensive half of Plex, and the reason the slow tier exists.
      *
-     * Three things keep this affordable where [getLibrariesWithSizes] is not:
+     * Costs one request per section plus the sections list, so it belongs on a daily cadence, not a
+     * refresh cycle. Three things still keep it as cheap as it can be:
      *  - `X-Plex-Container-Size=0`, so each section replies with its `totalSize` and **no items**;
-     *  - no second `type=4` request per show library, which is what makes that one O(2N);
+     *  - no second `type=4` request per show library, which is what makes [getLibrariesWithSizes] O(2N);
      *  - sections run in parallel, so the cost is one round trip deep, not N.
      *
      * The counts are **series, not episodes**, for a show library: `/library/sections/{key}/all` on
      * a show section lists shows. Episodes would need the extra request per library for a number
      * that reads worse at a glance ("12,904") than the one it replaces.
      */
-    private suspend fun getLibraryTallies(instanceId: String): List<PlexLibraryTally> {
+    suspend fun getLibraryTallies(instanceId: String): List<PlexLibraryTally> {
         val payload = api.getLibraries(instanceId = instanceId)
         val mc = payload["MediaContainer"]?.asObject() ?: return emptyList()
         val dirs = mc["Directory"]?.asArray() ?: return emptyList()

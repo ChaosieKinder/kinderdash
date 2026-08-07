@@ -13,7 +13,9 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.homelab.app.data.local.DashboardSnapshotStore
+import com.homelab.app.data.local.SlowFactsStore
 import com.homelab.app.domain.manager.DashboardAggregator
+import com.homelab.app.domain.model.SlowFacts
 import com.homelab.app.util.Logger
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -32,12 +34,16 @@ class DashboardRefreshWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
     private val aggregator: DashboardAggregator,
-    private val snapshotStore: DashboardSnapshotStore
+    private val snapshotStore: DashboardSnapshotStore,
+    private val slowFactsStore: SlowFactsStore
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
         return try {
-            val state = aggregator.load(System.currentTimeMillis())
+            // Read, never fetch: the daily figures are SlowFactsRefreshWorker's job. Reading them
+            // here is what lets the two tiers share one snapshot and one widget update.
+            val slowFacts = slowFactsStore.load() ?: SlowFacts()
+            val state = aggregator.load(System.currentTimeMillis(), slowFacts)
             snapshotStore.save(state)
             KinderDashWidget().updateAll(applicationContext)
             Result.success()

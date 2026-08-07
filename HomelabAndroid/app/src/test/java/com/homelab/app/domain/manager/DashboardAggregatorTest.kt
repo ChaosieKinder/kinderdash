@@ -21,11 +21,15 @@ import com.homelab.app.data.repository.ServiceInstancesRepository
 import com.homelab.app.data.repository.UptimeKumaRepository
 import com.homelab.app.data.repository.UptimeKumaSummary
 import com.homelab.app.domain.model.DashboardTileKey
+import com.homelab.app.domain.model.LibraryTally
+import com.homelab.app.domain.model.NextcloudFacts
 import com.homelab.app.domain.model.ServiceInstance
+import com.homelab.app.domain.model.SlowFacts
 import com.homelab.app.domain.model.TileSeverity
 import com.homelab.app.domain.model.TileStatus
 import com.homelab.app.util.ServiceType
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -57,6 +61,17 @@ class DashboardAggregatorTest {
         url = "https://example.invalid"
     )
 
+    /** A slow tier that has already run once — the normal steady state. */
+    private val slowFacts = SlowFacts(
+        plexLibraries = listOf(LibraryTally("Movies", 1_284), LibraryTally("Series", 212)),
+        nextcloud = NextcloudFacts(freeSpaceGb = 500, numFiles = 90_000),
+        generatedAtMillis = 1_000L
+    )
+
+    private suspend fun plexMetrics(facts: SlowFacts) =
+        (aggregator().load(0L, facts).tiles
+            .single { it.key == DashboardTileKey.PLEX }.status as TileStatus.Ready).metrics
+
     /** Everything configured and healthy unless a test overrides it. */
     private fun happyPath() {
         coEvery { serviceInstances.getPreferredInstance(ServiceType.KOMODO) } returns instance(ServiceType.KOMODO)
@@ -72,6 +87,7 @@ class DashboardAggregatorTest {
         coEvery { komodo.getDashboard(any()) } returns komodoDashboard(stopped = 0, unhealthy = 0)
         coEvery { uptimeKuma.getSummary(any()) } returns UptimeKumaSummary(upCount = 12, totalCount = 12)
         coEvery { plex.getSummary(any()) } returns PlexSummary(0, 0, 0)
+        coEvery { plex.getLibraryTallies(any()) } returns emptyList()
         coEvery { mediaArr.getSeerrSummary(any()) } returns SeerrSummary(pendingRequests = 0, totalRequests = 40)
         coEvery { grafana.getSummary(any()) } returns GrafanaSummary(firingAlerts = 0, totalAlerts = 3)
         coEvery { homeAssistant.getSummary(any()) } returns HomeAssistantSummary(lightsOn = 2, unavailableEntities = 0, totalEntities = 300)
@@ -101,7 +117,7 @@ class DashboardAggregatorTest {
     fun `healthy homelab reports no problem`() = runTest {
         happyPath()
 
-        val state = aggregator().load(nowMillis = 1_000L)
+        val state = aggregator().load(nowMillis = 1_000L, slowFacts = slowFacts)
 
         assertEquals(6, state.tiles.size)
         assertEquals(1_000L, state.generatedAtMillis)
@@ -181,7 +197,7 @@ class DashboardAggregatorTest {
         happyPath()
         coEvery { plex.getSummary(any()) } throws IllegalStateException("connection refused")
 
-        val state = aggregator().load(0L)
+        val state = aggregator().load(0L, slowFacts)
         val plexTile = state.tiles.single { it.key == DashboardTileKey.PLEX }
 
         assertTrue(plexTile.status is TileStatus.Unavailable)
@@ -220,11 +236,15 @@ class DashboardAggregatorTest {
 
     @Test
     fun `nextcloud free space is reported in whole GB`() = runTest {
+        // The byte→GB conversion now happens on the slow tier, so this covers loadSlowFacts.
         happyPath()
         coEvery { nextcloud.getSummary(any()) } returns
             NextcloudSummary(freeSpaceBytes = 3L * 1_073_741_824L, activeUsers24h = 0, numFiles = 1)
 
-        assertEquals(3, metric(aggregator().load(0L).tiles, DashboardTileKey.NEXTCLOUD, "Free").value)
+        val facts = aggregator().loadSlowFacts(0L)
+
+        assertEquals(3, facts.nextcloud?.freeSpaceGb)
+        assertEquals(3, metric(aggregator().load(0L, facts).tiles, DashboardTileKey.NEXTCLOUD, "Free").value)
     }
 
     @Test
@@ -243,13 +263,13 @@ class DashboardAggregatorTest {
     @Test
     fun `plex library tallies land under the stream counts`() = runTest {
         happyPath()
-        coEvery { plex.getSummary(any()) } returns PlexSummary(
-            activeStreams = 2, playingStreams = 1, transcodingStreams = 0,
-            libraries = listOf(PlexLibraryTally("Movies", 1_284), PlexLibraryTally("Series", 212))
-        )
+        coEvery { plex.getSummary(any()) } returns PlexSummary(2, 1, 0)
 
-        val metrics = (aggregator().load(0L).tiles
-            .single { it.key == DashboardTileKey.PLEX }.status as TileStatus.Ready).metrics
+        val metrics = plexMetrics(
+            slowFacts.copy(
+                plexLibraries = listOf(LibraryTally("Movies", 1_284), LibraryTally("Series", 212))
+            )
+        )
 
         // Order matters: what is happening now first, what is in there second.
         assertEquals(
@@ -263,16 +283,106 @@ class DashboardAggregatorTest {
     }
 
     @Test
-    fun `plex without library counts still reports its streams`() = runTest {
-        // getSummary swallows a failed section walk, so the tile must not depend on one.
+    fun `plex still reports its streams before any slow refresh has landed`() = runTest {
+        // The tile straddles both tiers, so the fast half must not depend on the slow half.
         happyPath()
         coEvery { plex.getSummary(any()) } returns PlexSummary(3, 3, 1)
 
-        val metrics = (aggregator().load(0L).tiles
-            .single { it.key == DashboardTileKey.PLEX }.status as TileStatus.Ready).metrics
+        val metrics = plexMetrics(SlowFacts())
 
         assertEquals(listOf("Streams", "Playing", "Transcoding"), metrics.map { it.label })
         assertEquals(3, metrics.single { it.label == "Streams" }.value)
+    }
+
+    @Test
+    fun `plex library totals survive a fast refresh`() = runTest {
+        // The fast tier must never fetch or clear them — it only splices in what the cache holds.
+        happyPath()
+
+        val metrics = plexMetrics(slowFacts.copy(plexLibraries = listOf(LibraryTally("Movies", 7))))
+
+        assertEquals(7, metrics.single { it.label == "Movies" }.value)
+        coVerify(exactly = 0) { plex.getLibraryTallies(any()) }
+    }
+
+    @Test
+    fun `nextcloud renders from the cache without a request`() = runTest {
+        happyPath()
+
+        val tiles = aggregator().load(0L, slowFacts).tiles
+        val metrics = (tiles.single { it.key == DashboardTileKey.NEXTCLOUD }.status as TileStatus.Ready).metrics
+
+        assertEquals(500, metrics.single { it.label == "Free" }.value)
+        assertEquals(90_000, metrics.single { it.label == "Files" }.value)
+        coVerify(exactly = 0) { nextcloud.getSummary(any()) }
+    }
+
+    @Test
+    fun `nextcloud storage percent tracks the current capacity, not a cached one`() = runTest {
+        // The whole reason free space is cached rather than the computed percentage: editing the
+        // capacity in settings has to take effect on the next fast refresh, not the next daily one.
+        happyPath()
+        coEvery { serviceInstances.getPreferredInstance(ServiceType.NEXTCLOUD) } returns
+            instance(ServiceType.NEXTCLOUD).copy(storageCapacityGb = 1_000)
+
+        val metrics = (aggregator().load(0L, slowFacts).tiles
+            .single { it.key == DashboardTileKey.NEXTCLOUD }.status as TileStatus.Ready).metrics
+
+        // 500 GB free of 1000 → 50% used.
+        assertEquals(50, metrics.single { it.label == "Storage" }.value)
+    }
+
+    @Test
+    fun `nextcloud is unavailable until the first slow refresh lands`() = runTest {
+        happyPath()
+
+        val tile = aggregator().load(0L, SlowFacts()).tiles.single { it.key == DashboardTileKey.NEXTCLOUD }
+
+        assertTrue(tile.status is TileStatus.Unavailable)
+    }
+
+    @Test
+    fun `slow facts fetch only the daily figures`() = runTest {
+        happyPath()
+        coEvery { plex.getLibraryTallies(any()) } returns listOf(PlexLibraryTally("Movies", 12))
+
+        val facts = aggregator().loadSlowFacts(nowMillis = 5_000L)
+
+        assertEquals(listOf(LibraryTally("Movies", 12)), facts.plexLibraries)
+        assertEquals(500, facts.nextcloud?.freeSpaceGb)
+        assertEquals(5_000L, facts.generatedAtMillis)
+        // Nothing on the fast tier should be touched by a slow run.
+        coVerify(exactly = 0) { plex.getSummary(any()) }
+        coVerify(exactly = 0) { uptimeKuma.getSummary(any()) }
+        coVerify(exactly = 0) { mediaArr.getCalendar(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a failed slow refresh keeps the previous figures rather than blanking them`() = runTest {
+        // A day-old library count is right nearly always; an empty one never is.
+        happyPath()
+        coEvery { plex.getLibraryTallies(any()) } throws IllegalStateException("connection refused")
+        coEvery { nextcloud.getSummary(any()) } throws IllegalStateException("connection refused")
+
+        val facts = aggregator().loadSlowFacts(nowMillis = 9_000L, previous = slowFacts)
+
+        assertEquals(slowFacts.plexLibraries, facts.plexLibraries)
+        assertEquals(slowFacts.nextcloud, facts.nextcloud)
+        // Unmoved timestamp is how the worker tells a wasted run from a real one, and retries.
+        assertEquals(slowFacts.generatedAtMillis, facts.generatedAtMillis)
+    }
+
+    @Test
+    fun `a partly failed slow refresh keeps only the half that failed`() = runTest {
+        happyPath()
+        coEvery { plex.getLibraryTallies(any()) } returns listOf(PlexLibraryTally("Series", 300))
+        coEvery { nextcloud.getSummary(any()) } throws IllegalStateException("connection refused")
+
+        val facts = aggregator().loadSlowFacts(nowMillis = 9_000L, previous = slowFacts)
+
+        assertEquals(listOf(LibraryTally("Series", 300)), facts.plexLibraries)
+        assertEquals(slowFacts.nextcloud, facts.nextcloud)
+        assertEquals(9_000L, facts.generatedAtMillis)
     }
 
     @Test
@@ -293,11 +403,12 @@ class DashboardAggregatorTest {
         coEvery { mediaArr.getSeerrSummary(any()) } throws boom
         coEvery { grafana.getSummary(any()) } throws boom
         coEvery { homeAssistant.getSummary(any()) } throws boom
-        coEvery { nextcloud.getSummary(any()) } throws boom
         coEvery { transmission.getSummary(any()) } throws boom
         coEvery { mediaArr.getCalendar(any(), any(), any()) } throws boom
 
-        val state = aggregator().load(0L)
+        // Nextcloud is slow-tier, so it goes Unavailable by having no cached facts rather than by
+        // a failed request — an empty SlowFacts is exactly the "never reached anything" case.
+        val state = aggregator().load(0L, SlowFacts())
 
         assertTrue(state.allUnavailable)
         // Not "a problem" — this is almost always the phone being off-network, and colouring the
