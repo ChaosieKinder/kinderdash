@@ -192,22 +192,14 @@ abstract class TileWidget(
         if (showLabel) {
             MetricRow(metric)
         } else {
-            // 1×1: the value alone. The widget's own icon and placement are the label at this size,
-            // and a truncated "Monito…" would be worse than none.
+            // 1×1: the value alone. The widget's own placement is the label at this size, and a
+            // truncated "Monito…" would be worse than none.
             Row(
                 modifier = GlanceModifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = metric.value.toString() + (metric.suffix ?: ""),
-                    maxLines = 1,
-                    style = TextStyle(
-                        color = ColorProvider(colorFor(metric.severity)),
-                        fontSize = 20.sp(),
-                        fontWeight = FontWeight.Bold
-                    )
-                )
+                MetricValue(metric, valueSize = 20)
             }
         }
     }

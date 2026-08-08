@@ -22,19 +22,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Request
 
 /**
- * The cheap slice of Plex that the home-screen widget needs, mirroring the `getSummary()`
- * convention already used by KomodoRepository and UptimeKumaRepository.
- */
-data class PlexSummary(
-    /** Every current session, including paused ones. */
-    val activeStreams: Int,
-    /** Sessions actually playing right now — usually the more interesting number. */
-    val playingStreams: Int,
-    /** Sessions the server is transcoding, i.e. the ones costing it CPU. */
-    val transcodingStreams: Int
-)
-
-/**
  * One media type's total across every library of that type, already labelled for display.
  *
  * Folded by type rather than listed per section because two show libraries ("TV" and "Anime") are
@@ -178,26 +165,6 @@ class PlexRepository @Inject constructor(
             }
             defs.map { it.await() }
         }
-    }
-
-    /**
-     * One request, for callers that only need the stream counts.
-     *
-     * [getDashboard] also carries this information, but it fans out to five endpoints — including
-     * libraries-with-sizes, which walks every library section. That is far too heavy to run on a
-     * fifteen-minute cycle just to learn how many people are watching. This hits the sessions
-     * endpoint and nothing else.
-     *
-     * Library totals are deliberately *not* here: they move on a scale of days, so they are fetched
-     * separately by [getLibraryTallies] on the slow tier. See `SlowFacts`.
-     */
-    suspend fun getSummary(instanceId: String): PlexSummary {
-        val sessions = getActiveSessions(instanceId)
-        return PlexSummary(
-            activeStreams = sessions.size,
-            playingStreams = sessions.count { it.playerState.equals("playing", ignoreCase = true) },
-            transcodingStreams = sessions.count { it.isTranscoding }
-        )
     }
 
     /**

@@ -45,8 +45,25 @@ internal val Good = Color(0xFF4ADE80)
 internal val Warning = Color(0xFFFACC15)
 internal val Danger = Color(0xFFF87171)
 
-/** Past this, a season drop would push every other tile off the widget. */
-internal const val MAX_SERIES_PER_DAY = 3
+/**
+ * Grouped thousands, in the reader's locale — "20999" is a number you have to count, "20,999" is a
+ * number you can read. Locale-aware because the separator is not a comma everywhere.
+ *
+ * Matters most on the figures that got big once the library totals landed: file counts and media
+ * counts run to five and six digits.
+ */
+internal fun formatValue(value: Int): String =
+    String.format(java.util.Locale.getDefault(), "%,d", value)
+
+/**
+ * Whether a suffix is a *unit* to be set small and raised, rather than part of the number.
+ *
+ * All-letters means a unit — GB, TB, MB. Everything else stays inline, and the two that matter are
+ * deliberate: "%" is not conventionally raised, and "/20" in "20/20" is a denominator, not a unit —
+ * raising it would turn a ratio into something that reads like a footnote marker.
+ */
+internal fun isRaisedUnit(suffix: String?): Boolean =
+    !suffix.isNullOrEmpty() && suffix.all { it.isLetter() }
 
 internal fun colorFor(severity: TileSeverity): Color = when (severity) {
     TileSeverity.DANGER -> Danger
@@ -108,6 +125,40 @@ internal fun TileBody(status: TileStatus) {
     }
 }
 
+/**
+ * A metric's number, with its unit set small and raised.
+ *
+ * Glance 1.1.1 has no styled-text span — `Text` takes a plain String, there is no AnnotatedString —
+ * so a true superscript is not available. Two Texts aligned to their tops is the approximation that
+ * reads correctly: the small one's top lines up with the big one's, which is where a superscript
+ * sits. Aligning to the baseline instead would just look like a typo.
+ */
+@Composable
+internal fun MetricValue(metric: TileMetric, valueSize: Int) {
+    val color = ColorProvider(colorFor(metric.severity))
+    val raised = isRaisedUnit(metric.suffix)
+
+    Row(verticalAlignment = Alignment.Top) {
+        Text(
+            text = formatValue(metric.value) + if (raised) "" else metric.suffix.orEmpty(),
+            maxLines = 1,
+            style = TextStyle(color = color, fontSize = valueSize.sp(), fontWeight = FontWeight.Bold)
+        )
+        if (raised) {
+            Text(
+                text = metric.suffix.orEmpty(),
+                maxLines = 1,
+                // Roughly half the number's size, the usual proportion for a superscript.
+                style = TextStyle(
+                    color = color,
+                    fontSize = (valueSize / 2).coerceAtLeast(9).sp(),
+                    fontWeight = FontWeight.Bold
+                )
+            )
+        }
+    }
+}
+
 @Composable
 internal fun MetricRow(metric: TileMetric) {
     Column(modifier = GlanceModifier.fillMaxWidth()) {
@@ -120,14 +171,7 @@ internal fun MetricRow(metric: TileMetric) {
                 style = TextStyle(color = ColorProvider(Muted), fontSize = 15.sp()),
                 modifier = GlanceModifier.defaultWeight()
             )
-            Text(
-                text = metric.value.toString() + (metric.suffix ?: ""),
-                style = TextStyle(
-                    color = ColorProvider(colorFor(metric.severity)),
-                    fontSize = 22.sp(),
-                    fontWeight = FontWeight.Bold
-                )
-            )
+            MetricValue(metric, valueSize = 22)
         }
         // Only where there is a real denominator. A bar implies "out of something", so drawing one
         // for a bare figure would invent a scale that doesn't exist.
@@ -174,16 +218,11 @@ internal fun CalendarWeek(days: List<CalendarDay>) {
                         style = TextStyle(color = ColorProvider(Muted), fontSize = 14.sp())
                     )
                 } else {
-                    day.entries.take(MAX_SERIES_PER_DAY).forEach { entry ->
-                        CalendarEntryRow(entry)
-                    }
-                    val hidden = day.entries.size - MAX_SERIES_PER_DAY
-                    if (hidden > 0) {
-                        Text(
-                            text = "+$hidden more",
-                            style = TextStyle(color = ColorProvider(Muted), fontSize = 13.sp())
-                        )
-                    }
+                    // Every series, no cap. There used to be a "+N more" after three, which was
+                    // exactly backwards: the tile exists to show what has and hasn't downloaded, and
+                    // a hidden row is precisely the one you can't check. The card scrolls, so a
+                    // heavy night costs scrolling rather than information.
+                    day.entries.forEach { entry -> CalendarEntryRow(entry) }
                 }
             }
         }

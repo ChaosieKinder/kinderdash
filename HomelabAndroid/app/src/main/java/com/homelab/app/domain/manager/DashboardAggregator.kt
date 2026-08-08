@@ -140,19 +140,23 @@ class DashboardAggregator @Inject constructor(
         }
 
     /**
-     * Streams fresh, library totals from [libraries] — the one tile that straddles both tiers, and
-     * the reason the split is per-figure rather than per-service.
+     * Library totals only — Plex is now entirely slow-tier.
+     *
+     * The stream counts used to sit above these, which is what made this the one tile straddling
+     * both tiers. They came off because a widget is a thing you glance at, not something you watch:
+     * by the time a stream count is worth reading it has already changed, and three rows of zero
+     * were crowding out the figures that actually earn their place. Dropping them takes Plex off
+     * the fifteen-minute cycle altogether, so the fast tier is now four requests rather than five.
      */
     private suspend fun plexTile(libraries: List<LibraryTally>): DashboardTile =
-        tile(DashboardTileKey.PLEX, ServiceType.PLEX) { instance ->
-            val summary = plex.getSummary(instance.id)
-            buildList {
-                add(TileMetric("Streams", summary.activeStreams, TileSeverity.NEUTRAL))
-                add(TileMetric("Playing", summary.playingStreams, TileSeverity.NEUTRAL))
-                add(TileMetric("Transcoding", summary.transcodingStreams, TileSeverity.NEUTRAL))
-                // Below the streams: "what is happening now" reads first, "what is in there"
-                // second. Empty until the first slow run lands, which is seconds after placement.
-                libraries.forEach { add(TileMetric(it.label, it.itemCount, TileSeverity.NEUTRAL)) }
+        cachedTile(DashboardTileKey.PLEX, ServiceType.PLEX) {
+            if (libraries.isEmpty()) {
+                // Only before the first daily run lands; placement kicks one off immediately.
+                TileStatus.Unavailable("Waiting for the first daily refresh")
+            } else {
+                TileStatus.Ready(
+                    libraries.map { TileMetric(it.label, it.itemCount, TileSeverity.NEUTRAL) }
+                )
             }
         }
 

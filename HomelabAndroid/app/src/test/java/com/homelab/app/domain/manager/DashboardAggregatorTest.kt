@@ -15,7 +15,6 @@ import com.homelab.app.data.repository.KomodoResourceSummary
 import com.homelab.app.data.repository.MediaArrRepository
 import com.homelab.app.data.repository.PlexLibraryTally
 import com.homelab.app.data.repository.PlexRepository
-import com.homelab.app.data.repository.PlexSummary
 import com.homelab.app.data.repository.SeerrSummary
 import com.homelab.app.data.repository.ServiceInstancesRepository
 import com.homelab.app.data.repository.UptimeKumaRepository
@@ -86,7 +85,7 @@ class DashboardAggregatorTest {
 
         coEvery { komodo.getDashboard(any()) } returns komodoDashboard(stopped = 0, unhealthy = 0)
         coEvery { uptimeKuma.getSummary(any()) } returns UptimeKumaSummary(upCount = 12, totalCount = 12)
-        coEvery { plex.getSummary(any()) } returns PlexSummary(0, 0, 0)
+
         coEvery { plex.getLibraryTallies(any()) } returns emptyList()
         coEvery { mediaArr.getSeerrSummary(any()) } returns SeerrSummary(pendingRequests = 0, totalRequests = 40)
         coEvery { grafana.getSummary(any()) } returns GrafanaSummary(firingAlerts = 0, totalAlerts = 3)
@@ -194,17 +193,18 @@ class DashboardAggregatorTest {
 
     @Test
     fun `one failing service degrades only its own tile`() = runTest {
+        // Home Assistant rather than Plex: Plex makes no fast-tier request to fail any more.
         happyPath()
-        coEvery { plex.getSummary(any()) } throws IllegalStateException("connection refused")
+        coEvery { homeAssistant.getSummary(any()) } throws IllegalStateException("connection refused")
 
         val state = aggregator().load(0L, slowFacts)
-        val plexTile = state.tiles.single { it.key == DashboardTileKey.PLEX }
+        val haTile = state.tiles.single { it.key == DashboardTileKey.HOME_ASSISTANT }
 
-        assertTrue(plexTile.status is TileStatus.Unavailable)
-        assertEquals("connection refused", (plexTile.status as TileStatus.Unavailable).message)
+        assertTrue(haTile.status is TileStatus.Unavailable)
+        assertEquals("connection refused", (haTile.status as TileStatus.Unavailable).message)
 
         // The whole point: every other tile still carries real data.
-        listOf(DashboardTileKey.UPTIME_KUMA, DashboardTileKey.HOME_ASSISTANT,
+        listOf(DashboardTileKey.UPTIME_KUMA, DashboardTileKey.PLEX,
             DashboardTileKey.NEXTCLOUD, DashboardTileKey.TRANSMISSION).forEach { key ->
             assertTrue("$key should still be Ready", state.tiles.single { it.key == key }.status is TileStatus.Ready)
         }
@@ -261,9 +261,8 @@ class DashboardAggregatorTest {
     }
 
     @Test
-    fun `plex library tallies land under the stream counts`() = runTest {
+    fun `plex shows library totals and nothing else`() = runTest {
         happyPath()
-        coEvery { plex.getSummary(any()) } returns PlexSummary(2, 1, 0)
 
         val metrics = plexMetrics(
             slowFacts.copy(
@@ -271,11 +270,8 @@ class DashboardAggregatorTest {
             )
         )
 
-        // Order matters: what is happening now first, what is in there second.
-        assertEquals(
-            listOf("Streams", "Playing", "Transcoding", "Movies", "Series"),
-            metrics.map { it.label }
-        )
+        // Stream counts are gone: a widget is glanced at, not watched.
+        assertEquals(listOf("Movies", "Series"), metrics.map { it.label })
         assertEquals(1_284, metrics.single { it.label == "Movies" }.value)
         assertEquals(212, metrics.single { it.label == "Series" }.value)
         // Counts are facts, not conditions — nothing here should tint the tile.
@@ -283,20 +279,17 @@ class DashboardAggregatorTest {
     }
 
     @Test
-    fun `plex still reports its streams before any slow refresh has landed`() = runTest {
-        // The tile straddles both tiers, so the fast half must not depend on the slow half.
+    fun `plex is unavailable until the first slow refresh lands`() = runTest {
         happyPath()
-        coEvery { plex.getSummary(any()) } returns PlexSummary(3, 3, 1)
 
-        val metrics = plexMetrics(SlowFacts())
+        val tile = aggregator().load(0L, SlowFacts()).tiles.single { it.key == DashboardTileKey.PLEX }
 
-        assertEquals(listOf("Streams", "Playing", "Transcoding"), metrics.map { it.label })
-        assertEquals(3, metrics.single { it.label == "Streams" }.value)
+        assertTrue(tile.status is TileStatus.Unavailable)
     }
 
     @Test
-    fun `plex library totals survive a fast refresh`() = runTest {
-        // The fast tier must never fetch or clear them — it only splices in what the cache holds.
+    fun `plex costs the fast tier no requests at all`() = runTest {
+        // The whole point of taking the streams off: Plex left the fifteen-minute cycle entirely.
         happyPath()
 
         val metrics = plexMetrics(slowFacts.copy(plexLibraries = listOf(LibraryTally("Movies", 7))))
@@ -352,7 +345,7 @@ class DashboardAggregatorTest {
         assertEquals(500, facts.nextcloud?.freeSpaceGb)
         assertEquals(5_000L, facts.generatedAtMillis)
         // Nothing on the fast tier should be touched by a slow run.
-        coVerify(exactly = 0) { plex.getSummary(any()) }
+        coVerify(exactly = 0) { uptimeKuma.getSummary(any()) }
         coVerify(exactly = 0) { uptimeKuma.getSummary(any()) }
         coVerify(exactly = 0) { mediaArr.getCalendar(any(), any(), any()) }
     }
@@ -399,7 +392,6 @@ class DashboardAggregatorTest {
         happyPath()
         val boom = IllegalStateException("no route to host")
         coEvery { uptimeKuma.getSummary(any()) } throws boom
-        coEvery { plex.getSummary(any()) } throws boom
         coEvery { mediaArr.getSeerrSummary(any()) } throws boom
         coEvery { grafana.getSummary(any()) } throws boom
         coEvery { homeAssistant.getSummary(any()) } throws boom
