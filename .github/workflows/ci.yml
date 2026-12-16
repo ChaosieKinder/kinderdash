@@ -1,6 +1,6 @@
 name: CI
 
-# Android-only. This fork does not maintain the inherited iOS app, so the upstream
+# Android and the widget service. This fork does not maintain the inherited iOS app, so the upstream
 # ios-compile job (which burned a macOS runner on every push) and the iOS/Android
 # version-consistency check have both been removed — the latter would fail the first
 # time the Android version is bumped on its own, which is exactly what we intend to do.
@@ -71,3 +71,20 @@ jobs:
       # Run them locally with: ./gradlew connectedDebugAndroidTest
       - name: Compile instrumented tests
         run: ./gradlew :app:assembleDebugAndroidTest --console=plain
+
+  widget-service:
+    name: Widget service tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Test
+        run: dotnet test WidgetService/tests
+
+      - name: Build image
+        run: docker build WidgetService
