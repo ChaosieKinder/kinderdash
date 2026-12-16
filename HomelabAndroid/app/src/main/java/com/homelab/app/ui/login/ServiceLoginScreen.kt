@@ -568,24 +568,6 @@ fun ServiceLoginScreen(
                     )
                 }
 
-                if (serviceType == ServiceType.NEXTCLOUD) {
-                    OutlinedTextField(
-                        value = storageCapacityGb,
-                        onValueChange = { storageCapacityGb = it.filter { ch -> ch.isDigit() } },
-                        label = { Text(stringResource(R.string.settings_nextcloud_capacity_label)) },
-                        supportingText = { Text(stringResource(R.string.settings_nextcloud_capacity_hint)) },
-                        singleLine = true,
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = ImeAction.Done
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 14.dp),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                }
-
                 if (serviceType == ServiceType.PANGOLIN) {
                     OutlinedTextField(
                         value = username,

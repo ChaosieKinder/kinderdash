@@ -1,6 +1,7 @@
 package com.homelab.app.widget
 
 import android.content.Context
+import androidx.glance.appwidget.updateAll
 import androidx.hilt.work.HiltWorker
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -11,48 +12,42 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.homelab.app.data.local.DashboardSnapshotStore
-import com.homelab.app.data.local.SlowFactsStore
-import com.homelab.app.domain.manager.DashboardAggregator
-import com.homelab.app.domain.model.SlowFacts
+import com.homelab.app.data.local.WidgetStore
+import com.homelab.app.data.remote.WidgetServiceClient
+import com.homelab.app.data.remote.WidgetServiceException
 import com.homelab.app.util.Logger
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.util.concurrent.TimeUnit
 
 /**
- * Refreshes the widget's snapshot off the widget's render path.
+ * Refreshes the widget's data off its render path, with one request to the widget service.
  *
- * The aggregator already isolates per-service failures, so a run that reaches nothing still writes
- * a valid snapshot — one where every tile says Unavailable. That is deliberate: the widget should
- * show honest "unavailable" tiles with a stale timestamp rather than silently keep displaying old
- * numbers as if they were current.
+ * A failed refresh keeps the previous data and records why, so the header can say so.
  */
 @HiltWorker
 class DashboardRefreshWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
-    private val aggregator: DashboardAggregator,
-    private val snapshotStore: DashboardSnapshotStore,
-    private val slowFactsStore: SlowFactsStore
+    private val client: WidgetServiceClient,
+    private val store: WidgetStore
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        return try {
-            // Read, never fetch: the daily figures are SlowFactsRefreshWorker's job. Reading them
-            // here is what lets the two tiers share one snapshot and one widget update.
-            val slowFacts = slowFactsStore.load() ?: SlowFacts()
-            val state = aggregator.load(System.currentTimeMillis(), slowFacts)
-            snapshotStore.save(state)
-            // Every widget, full-page and per-service alike — they all render this one snapshot.
-            TileWidget.updateAllWidgets(applicationContext)
-            Result.success()
-        } catch (error: Exception) {
-            // Individual services failing is already handled inside the aggregator, so reaching
-            // here means something structural. Retry rather than leaving the widget frozen.
-            Logger.e(TAG, "Dashboard refresh failed: ${error.message}")
-            Result.retry()
+        val connection = store.connection()
+        if (connection == null) {
+            store.saveError(NOT_SET_UP)
+        } else {
+            try {
+                store.saveData(client.fetch(connection))
+            } catch (error: WidgetServiceException) {
+                Logger.w(TAG, "Widget refresh failed: ${error.message}")
+                store.saveError(error.message.orEmpty())
+            }
         }
+        KinderDashWidget().updateAll(applicationContext)
+        // Always success: the next periodic run is the retry, and a tap forces one sooner.
+        return Result.success()
     }
 
     companion object {
@@ -60,21 +55,24 @@ class DashboardRefreshWorker @AssistedInject constructor(
         private const val PERIODIC_WORK = "kinderdash-dashboard-refresh"
         private const val ONE_SHOT_WORK = "kinderdash-dashboard-refresh-now"
 
-        /**
-         * 15 minutes is WorkManager's floor for periodic work; anything smaller is silently raised.
-         * Fine for a homelab summary — and [refreshNow] covers the "I want to see it now" case.
-         */
+        /** Daily job from before the widget service. Its worker class no longer exists. */
+        private const val RETIRED_SLOW_WORK = "kinderdash-slow-facts-refresh"
+
+        /** 15 minutes is WorkManager's floor for periodic work; anything smaller is silently raised. */
         private const val REFRESH_INTERVAL_MINUTES = 15L
+
+        internal const val NOT_SET_UP = "Not set up"
 
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<DashboardRefreshWorker>(
                 REFRESH_INTERVAL_MINUTES, TimeUnit.MINUTES
             ).setConstraints(
-                // No point waking up to fail: every tile needs the network.
                 Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             ).build()
 
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            val workManager = WorkManager.getInstance(context)
+            workManager.cancelUniqueWork(RETIRED_SLOW_WORK)
+            workManager.enqueueUniquePeriodicWork(
                 PERIODIC_WORK,
                 // KEEP, not UPDATE: re-enqueueing on every widget placement would otherwise reset
                 // the interval each time and delay the next run indefinitely.
@@ -83,7 +81,7 @@ class DashboardRefreshWorker @AssistedInject constructor(
             )
         }
 
-        /** Immediate refresh — on first placement, and on tap. */
+        /** Immediate refresh — on placement, and on tap. */
         fun refreshNow(context: Context) {
             WorkManager.getInstance(context).enqueueUniqueWork(
                 ONE_SHOT_WORK,

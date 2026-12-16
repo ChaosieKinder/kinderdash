@@ -39,8 +39,7 @@ list of 34 supported integrations, which I haven't duplicated here because it wo
 ## Why this fork exists
 
 The goal is a home-screen surface that answers "is anything wrong?" without unlocking the phone or
-opening anything — container health, service uptime, active streams, pending requests, in one
-glance.
+opening anything — this week's downloads, disk space and container health, in one glance.
 
 Two design constraints shape it:
 
@@ -61,9 +60,42 @@ Per Apache 2.0 §4(b), the notable modifications so far:
 | Credential columns encrypted with an Android Keystore AES-256-GCM key | Upstream stored API keys, tokens and passwords as plaintext Room columns |
 | Cloud-backup and device-transfer rules exclude all domains | `allowBackup="false"` does not block D2D transfer on Android 12+, and DataStore lives in the `file` domain, not `sharedpref` |
 | In-app update check moved to `BuildConfig`, empty by default and skipped when unset | It was hardcoded to upstream's repo, so every fork phoned home to its parent and offered a differently-signed APK that could never install |
+| A full-page home-screen widget: download schedule, storage and container status | The reason for the fork |
+| `WidgetService/`, a small server that collects the widget's data | One request per refresh instead of one per service, and the API keys it needs stay off the phone |
 | Accepted Android Studio's `org.gradle.tooling.parallel` setting | Avoids the tree being dirtied on every sync |
 
-Planned, not yet built: a cross-service aggregation layer and the Glance widget itself.
+---
+
+## The widget service
+
+`WidgetService/` is a .NET 10 minimal API. It polls Sonarr, Prometheus and Komodo in the background and
+serves the latest result at `GET /api/widget`, so a refresh never waits on them. If one is down, its last
+good data is kept and marked stale. `GET /healthz` needs no token.
+
+| Source | Polled at startup, then |
+|---|---|
+| Sonarr | every 10 minutes, or every minute while something is downloading |
+| Prometheus (storage) | every 6 hours |
+| Komodo (containers) | every minute |
+
+Each runs on its own, and a failed poll is retried after a minute.
+
+| Environment variable | |
+|---|---|
+| `Widget__Token` | Bearer token the app sends, at least 32 characters. Required |
+| `Widget__Title` | Shown in the widget's header |
+| `Widget__TimeZone` | IANA name; decides which day an episode belongs to |
+| `Sonarr__Url`, `Sonarr__ApiKey` | |
+| `Komodo__Url`, `Komodo__ApiKey`, `Komodo__ApiSecret` | A read-only key is enough |
+| `Komodo__IgnoredContainers__0` | Containers that are normally stopped |
+| `Storage__PrometheusUrl` | |
+| `Storage__Volumes__0__Name`, `__TotalQuery`, `__FreeQuery` | PromQL returning one value in bytes; one set per volume |
+
+```
+docker build -t widget-service WidgetService
+```
+
+Serve it over HTTPS, then enter its address and the token in the app under Settings.
 
 ---
 

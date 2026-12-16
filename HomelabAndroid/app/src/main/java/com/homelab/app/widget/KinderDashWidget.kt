@@ -1,27 +1,36 @@
 package com.homelab.app.widget
 
 import android.content.Context
-import androidx.compose.ui.unit.DpSize
+import android.text.format.DateFormat
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
-import androidx.glance.GlanceTheme
+import androidx.glance.Image
+import androidx.glance.ImageProvider
+import androidx.glance.LocalContext
 import androidx.glance.LocalSize
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.LinearProgressIndicator
-import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
+import androidx.glance.layout.RowScope
 import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
@@ -29,262 +38,360 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
-import com.homelab.app.data.local.DashboardSnapshotStore
-import com.homelab.app.data.repository.LocalPreferencesRepository
-import kotlinx.coroutines.flow.first
-import com.homelab.app.domain.model.CalendarDay
-import com.homelab.app.domain.model.CalendarEntry
-import com.homelab.app.domain.model.DashboardState
-import com.homelab.app.domain.model.DashboardTile
-import com.homelab.app.domain.model.TileMetric
-import com.homelab.app.domain.model.TileSeverity
-import com.homelab.app.domain.model.TileStatus
+import com.homelab.app.R
+import com.homelab.app.data.local.WidgetSnapshot
+import com.homelab.app.data.local.WidgetStore
+import com.homelab.app.domain.model.EntryState
+import com.homelab.app.domain.model.ScheduleEntry
+import com.homelab.app.domain.model.ScheduleSection
+import com.homelab.app.domain.model.ServicesSection
+import com.homelab.app.domain.model.StorageVolume
+import com.homelab.app.domain.model.WidgetData
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
-import androidx.compose.ui.graphics.Color
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Date
+import java.util.Locale
 
 /**
- * The point of this fork: a full-page home-screen widget summarising the homelab.
+ * The point of this fork: one full-page widget with the week's downloads, disk space and service
+ * status. It never scrolls; [SchedulePlanner] makes the schedule fit whatever space is left.
  *
- * ── Layout: square-first ─────────────────────────────────────────────────────────────────────
- * The instinct with widgets is to design for a tall, narrow phone and scale up. That is backwards
- * for the target hardware. A book-style foldable is ~10:16 folded and ~4:3 open — BOTH states are
- * squarer and roomier than an ordinary phone. So the two-column layout is the primary design and
- * the single-column phone layout is the degraded case.
- *
- * [SizeMode.Responsive] pre-renders one view per declared size and the launcher picks; this is why
- * the sizes must be decided up front rather than retrofitted.
- *
- * ── Renders only, never fetches ──────────────────────────────────────────────────────────────
- * `provideGlance` reads the cached snapshot and returns. Refreshing is [DashboardRefreshWorker]'s
- * job. A widget that blocks its own render on four HTTP calls is a widget that is blank whenever
- * the network is slow.
+ * Renders only what [WidgetStore] holds. Fetching is [DashboardRefreshWorker]'s job.
  */
 class KinderDashWidget : GlanceAppWidget() {
 
-    override val sizeMode = SizeMode.Responsive(setOf(COMPACT, WIDE, LARGE))
+    /**
+     * Exact, not Responsive: fitting without scrolling needs the real height, and Responsive only
+     * reports the nearest declared size. On Android 12+ the launcher lists every size it may use, so
+     * a foldable's two screens are both rendered up front.
+     */
+    override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val entryPoint = runCatching {
-            EntryPointAccessors.fromApplication(context.applicationContext, WidgetEntryPoint::class.java)
-        }.getOrNull()
-
-        val snapshot = runCatching { entryPoint?.dashboardSnapshotStore()?.load() }.getOrNull()
-        val title = runCatching { entryPoint?.localPreferencesRepository()?.widgetTitle?.first() }
-            .getOrNull()
-            ?: LocalPreferencesRepository.DEFAULT_WIDGET_TITLE
-
-        provideContent {
-            GlanceTheme {
-                DashboardBody(snapshot, title)
-            }
-        }
+        val store = EntryPointAccessors
+            .fromApplication(context.applicationContext, WidgetEntryPoint::class.java)
+            .widgetStore()
+        val snapshot = store.snapshot()
+        provideContent { WidgetPage(snapshot, System.currentTimeMillis()) }
     }
+}
 
-    @androidx.compose.runtime.Composable
-    private fun DashboardBody(state: DashboardState?, title: String) {
-        // Two columns whenever there is room. Also forced once there are more than four tiles,
-        // because a single column of eight does not fit any of the target sizes.
-        val tiles = state?.let(::visibleTiles).orEmpty()
-        val twoColumn = LocalSize.current.width >= WIDE.width || tiles.size > 4
+// Opaque cards on a transparent page: the widget floats on the wallpaper, and the text keeps its
+// contrast whatever is behind it.
+private val Card = Color(0xFF1F2933)
+private val Track = Color(0xFF374350)
+private val Foreground = Color(0xFFF3F4F6)
+private val Muted = Color(0xFF9CA3AF)
+private val Green = Color(0xFF2FB38F)
+private val Amber = Color(0xFFF5B942)
+private val Red = Color(0xFFF87171)
 
-        // No background on the container: the widget floats its cards directly on the wallpaper.
-        // The cards stay opaque so the numbers keep their contrast whatever is behind them — the
-        // transparency is meant to remove the slab, not to make the content compete with a photo.
+private val PagePadding = 12.dp
+private val CardPadding = 12.dp
+private val Gap = 8.dp
+private val HeaderHeight = 32.dp
+
+/** From this width the schedule may use two columns and the footer fits on one row. */
+private val WideFrom = 440.dp
+
+/** Glance drops everything past the tenth child of a Row or Column. */
+private const val MAX_CHILDREN = 10
+
+@Composable
+internal fun WidgetPage(snapshot: WidgetSnapshot, nowMillis: Long) {
+    val size = LocalSize.current
+    val fontScale = LocalContext.current.resources.configuration.fontScale
+    val wide = size.width >= WideFrom
+    val data = snapshot.data
+    val footerHeight = footerHeight(wide, fontScale)
+
+    Column(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .padding(PagePadding)
+            .clickable(actionRunCallback<RefreshWidgetAction>())
+    ) {
+        Header(snapshot, nowMillis)
+        Spacer(GlanceModifier.height(Gap))
+
         Column(
-            modifier = GlanceModifier
-                .fillMaxSize()
-                .padding(14.dp)
-                .clickable(actionRunCallback<RefreshWidgetAction>())
+            modifier = GlanceModifier.fillMaxWidth().defaultWeight()
+                .background(Card).cornerRadius(16.dp).padding(CardPadding)
         ) {
-            Header(state, title)
-            Spacer(GlanceModifier.size(10.dp))
-
-            if (state == null || tiles.isEmpty()) {
-                Column(
-                    modifier = GlanceModifier.background(Card).cornerRadius(14.dp).padding(10.dp)
-                ) {
-                    Text(
-                        text = "Tap to load",
-                        style = TextStyle(color = ColorProvider(Muted), fontSize = 16.sp())
-                    )
-                }
-                return@Column
+            when {
+                data == null -> Message(emptyMessage(snapshot.error))
+                data.schedule == null -> Message("Schedule unavailable")
+                else -> Schedule(
+                    schedule = data.schedule,
+                    nowMillis = nowMillis,
+                    height = size.height - PagePadding * 2 - HeaderHeight - Gap * 2 -
+                        footerHeight - CardPadding * 2,
+                    maxColumns = if (wide) 2 else 1,
+                    fontScale = fontScale
+                )
             }
+        }
 
-            // LazyColumn, not Column: Glance's Column clips its overflow silently, so adding one
-            // service too many would just make a tile vanish. This scrolls instead.
-            LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-                val rows = buildRows(tiles, twoColumn)
-                val seerrId = state.seerrInstanceId
-                rows.forEachIndexed { rowIndex, row ->
-                    item {
-                        Column {
-                            Row(modifier = GlanceModifier.fillMaxWidth()) {
-                                row.forEachIndexed { index, tile ->
-                                    TileCard(tile, GlanceModifier.defaultWeight())
-                                    if (index == 0 && row.size > 1) Spacer(GlanceModifier.size(8.dp))
-                                }
-                                // Pad a lone tile to half width so it doesn't stretch — except a
-                                // calendar, which is meant to own the full row.
-                                if (twoColumn && row.size == 1 && row[0].status !is TileStatus.Calendar) {
-                                    Spacer(GlanceModifier.size(8.dp))
-                                    Spacer(GlanceModifier.defaultWeight())
-                                }
-                            }
-                            Spacer(GlanceModifier.size(8.dp))
+        if (data != null) {
+            Spacer(GlanceModifier.height(Gap))
+            Footer(data, wide, footerHeight)
+        }
+    }
+}
 
-                            // Directly beneath the calendar, full width. A widget cannot host a
-                            // text field — RemoteViews has no EditText, so Glance has no
-                            // TextField — which makes this a shortcut into the app's Seerr search
-                            // rather than a search box.
-                            if (rowIndex == 0 && seerrId != null) {
-                                SeerrSearchRow(seerrId)
-                                Spacer(GlanceModifier.size(8.dp))
-                            }
-                        }
-                    }
-                }
+private fun emptyMessage(error: String?): String = when (error) {
+    null -> "Loading…"
+    DashboardRefreshWorker.NOT_SET_UP -> "Open KinderDash and add the widget service address in Settings"
+    else -> "$error. Tap to retry"
+}
+
+@Composable
+private fun Message(text: String) =
+    Text(text, style = TextStyle(color = ColorProvider(Muted), fontSize = 15.sp()))
+
+@Composable
+private fun Header(snapshot: WidgetSnapshot, nowMillis: Long) {
+    val context = LocalContext.current
+    val data = snapshot.data
+    val warning = data?.let { snapshot.error ?: staleNotice(it) }
+    // A clock time rather than "5m ago": the widget isn't redrawn while offline, so an age would
+    // freeze at whatever it said last.
+    val updated = data?.let { formatUpdated(context, it.generatedAt, nowMillis) }
+
+    Row(
+        modifier = GlanceModifier.fillMaxWidth().height(HeaderHeight),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            provider = ImageProvider(R.drawable.kinderdash_mark),
+            contentDescription = null,
+            modifier = GlanceModifier.size(28.dp)
+        )
+        Spacer(GlanceModifier.width(8.dp))
+        Text(
+            text = data?.title ?: "KinderDash",
+            maxLines = 1,
+            style = TextStyle(color = ColorProvider(Foreground), fontSize = 20.sp(), fontWeight = FontWeight.Bold),
+            modifier = GlanceModifier.defaultWeight()
+        )
+        Text(
+            text = listOfNotNull(warning, updated).joinToString(" · "),
+            maxLines = 1,
+            style = TextStyle(color = ColorProvider(if (warning != null) Amber else Muted), fontSize = 12.sp())
+        )
+    }
+}
+
+private fun formatUpdated(context: Context, updatedMillis: Long, nowMillis: Long): String {
+    val time = DateFormat.getTimeFormat(context).format(Date(updatedMillis))
+    val date = localDate(updatedMillis)
+    return if (date == localDate(nowMillis)) time else "${dayName(date)} $time"
+}
+
+private fun localDate(millis: Long): LocalDate =
+    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+
+private fun dayName(date: LocalDate): String =
+    date.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.getDefault())
+
+@Composable
+private fun Schedule(
+    schedule: ScheduleSection,
+    nowMillis: Long,
+    height: Dp,
+    maxColumns: Int,
+    fontScale: Float
+) {
+    val today = localDate(nowMillis).toString()
+    val plan = SchedulePlanner.plan(schedule.days, today, height.value, maxColumns, fontScale)
+
+    Row(modifier = GlanceModifier.fillMaxSize()) {
+        plan.columns.forEachIndexed { index, days ->
+            if (index > 0) Spacer(GlanceModifier.width(20.dp))
+            Column(modifier = GlanceModifier.defaultWeight().fillMaxHeight()) {
+                days.forEach { DayBlock(it, isToday = it.day.date == today, plan.textSp, fontScale) }
             }
         }
     }
+}
 
-    @androidx.compose.runtime.Composable
-    private fun SeerrSearchRow(seerrInstanceId: String) {
-        val context = androidx.glance.LocalContext.current
-        val intent = android.content.Intent(context, com.homelab.app.MainActivity::class.java)
-            .setAction(android.content.Intent.ACTION_VIEW)
-            .putExtra(
-                com.homelab.app.MainActivity.EXTRA_START_ROUTE,
-                "media/${com.homelab.app.util.ServiceType.JELLYSEERR.name}/$seerrInstanceId/dashboard"
-            )
-            .addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
-
+@Composable
+private fun DayBlock(planned: PlannedDay, isToday: Boolean, textSp: Int, fontScale: Float) {
+    val lineHeight = SchedulePlanner.lineHeightDp(textSp, fontScale).dp
+    Row(
+        modifier = GlanceModifier.fillMaxWidth()
+            .padding(vertical = SchedulePlanner.DAY_PADDING_DP.dp)
+    ) {
         Row(
-            modifier = GlanceModifier
-                .fillMaxWidth()
-                .background(Card)
-                .cornerRadius(14.dp)
-                .padding(horizontal = 12.dp, vertical = 12.dp)
-                .clickable(androidx.glance.appwidget.action.actionStartActivity(intent)),
+            modifier = GlanceModifier.width((textSp * 2.9f * fontScale).dp).height(lineHeight),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Search for something to watch",
+                text = dayName(LocalDate.parse(planned.day.date)),
                 maxLines = 1,
-                style = TextStyle(color = ColorProvider(Foreground), fontSize = 15.sp()),
-                modifier = GlanceModifier.defaultWeight()
-            )
-            Text(
-                text = "→",
                 style = TextStyle(
-                    color = ColorProvider(Muted),
-                    fontSize = 15.sp(),
-                    fontWeight = FontWeight.Bold
+                    color = ColorProvider(if (isToday) Green else Muted),
+                    fontSize = textSp.sp(),
+                    fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal
                 )
             )
         }
-    }
-
-    @androidx.compose.runtime.Composable
-    private fun Header(state: DashboardState?, title: String) {
-        // No card behind the header — it reads as a label on the wallpaper rather than a UI
-        // element, which is what makes the widget feel like part of the home screen. The tiles
-        // still carry their own backgrounds, so the numbers keep their contrast regardless.
-        Row(
-            modifier = GlanceModifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = TextStyle(
-                    color = ColorProvider(Foreground),
-                    fontSize = 18.sp(),
-                    fontWeight = FontWeight.Bold
-                ),
-                // Pushes the timestamp to the far edge.
-                modifier = GlanceModifier.defaultWeight()
-            )
-            Text(
-                text = state?.let { relativeAge(it.generatedAtMillis) } ?: "never",
-                style = TextStyle(color = ColorProvider(Muted), fontSize = 14.sp())
-            )
+        Column(modifier = GlanceModifier.defaultWeight()) {
+            if (planned.entries.isEmpty() && planned.hidden == 0) {
+                Line(lineHeight) { LineText("–", Muted, textSp) }
+            }
+            planned.entries.chunked(MAX_CHILDREN).forEach { chunk ->
+                Column(modifier = GlanceModifier.fillMaxWidth()) {
+                    chunk.forEach { EntryLine(it, textSp, lineHeight) }
+                }
+            }
+            if (planned.hidden > 0) {
+                val label = if (planned.entries.isEmpty()) "${planned.hidden} shows" else "+${planned.hidden} more"
+                Line(lineHeight) { LineText(label, Muted, textSp) }
+            }
         }
     }
+}
 
-    private companion object {
-        /**
-         * Declared smallest-first. The launcher picks the largest that fits.
-         *
-         * COMPACT is an ordinary phone home-screen page; WIDE is the foldable's ~10:16 cover, which
-         * is proportionally wider than a phone despite being the "small" screen; LARGE is the ~4:3
-         * inner display, the best canvas of the three.
-         */
-        val COMPACT = DpSize(240.dp, 380.dp)
-        val WIDE = DpSize(380.dp, 460.dp)
-        val LARGE = DpSize(540.dp, 520.dp)
+@Composable
+private fun EntryLine(entry: ScheduleEntry, textSp: Int, lineHeight: Dp) {
+    val context = LocalContext.current
+    val count = if (entry.total > 1) "${entry.downloaded}/${entry.total} " else ""
+    val (status, color) = when (entry.state) {
+        EntryState.DOWNLOADED -> "✓" to Green
+        EntryState.DOWNLOADING -> "↓" to Amber
+        EntryState.AIRED -> "Aired" to Amber
+        EntryState.UPCOMING -> DateFormat.getTimeFormat(context).format(Date(entry.airsAt)) to Muted
+    }
+    Line(lineHeight) {
+        LineText(entry.title, Foreground, textSp, GlanceModifier.defaultWeight())
+        Spacer(GlanceModifier.width(8.dp))
+        LineText(count + status, color, textSp)
     }
 }
 
-/**
- * Groups tiles into rows, giving the calendar a row of its own.
- *
- * Seven day columns inside a half-width tile works out at roughly 17dp per column on a phone —
- * unreadable. Everything else pairs up as normal.
- */
-internal fun buildRows(tiles: List<DashboardTile>, twoColumn: Boolean): List<List<DashboardTile>> {
-    if (!twoColumn) return tiles.map { listOf(it) }
+/** A fixed-height row, so the drawn height is exactly what [SchedulePlanner] budgeted for. */
+@Composable
+private fun Line(height: Dp, content: @Composable RowScope.() -> Unit) = Row(
+    modifier = GlanceModifier.fillMaxWidth().height(height),
+    verticalAlignment = Alignment.CenterVertically,
+    content = content
+)
 
-    val rows = mutableListOf<List<DashboardTile>>()
-    var pending: DashboardTile? = null
+@Composable
+private fun LineText(text: String, color: Color, textSp: Int, modifier: GlanceModifier = GlanceModifier) =
+    Text(text, modifier, TextStyle(color = ColorProvider(color), fontSize = textSp.sp()), maxLines = 1)
 
-    tiles.forEach { tile ->
-        if (tile.status is TileStatus.Calendar) {
-            // Flush whatever was waiting for a partner; it takes half a row on its own.
-            pending?.let { rows.add(listOf(it)) }
-            pending = null
-            rows.add(listOf(tile))
-        } else if (pending == null) {
-            pending = tile
-        } else {
-            rows.add(listOf(pending!!, tile))
-            pending = null
+private const val FOOTER_TITLE_SP = 13
+private const val FOOTER_DETAIL_SP = 12
+private val BarHeight = 6.dp
+private val BarGap = 5.dp
+private val ColumnGap = 16.dp
+
+private fun textHeight(sp: Int, fontScale: Float): Dp = (sp * 1.4f * fontScale).dp
+
+private fun footerHeight(wide: Boolean, fontScale: Float): Dp {
+    val storage = textHeight(FOOTER_TITLE_SP, fontScale) + BarGap * 2 + BarHeight +
+        textHeight(FOOTER_DETAIL_SP, fontScale) + CardPadding * 2
+    return if (wide) storage else storage + Gap + textHeight(FOOTER_TITLE_SP, fontScale)
+}
+
+@Composable
+private fun Footer(data: WidgetData, wide: Boolean, height: Dp) {
+    Column(
+        modifier = GlanceModifier.fillMaxWidth().height(height)
+            .background(Card).cornerRadius(16.dp).padding(CardPadding)
+    ) {
+        Row(modifier = GlanceModifier.fillMaxWidth()) {
+            val volumes = data.storage?.volumes.orEmpty()
+            val columns = (volumes.size + if (wide) 1 else 0).coerceAtLeast(1)
+            val columnWidth = (LocalSize.current.width - PagePadding * 2 - CardPadding * 2 - ColumnGap * (columns - 1)) / columns
+            if (volumes.isEmpty()) {
+                Column(modifier = GlanceModifier.defaultWeight()) { Message("Storage unavailable") }
+            }
+            volumes.forEachIndexed { index, volume ->
+                if (index > 0) Spacer(GlanceModifier.width(ColumnGap))
+                Volume(volume, columnWidth, GlanceModifier.defaultWeight())
+            }
+            if (wide) {
+                Spacer(GlanceModifier.width(ColumnGap))
+                Column(modifier = GlanceModifier.defaultWeight()) { Services(data.services, stacked = true) }
+            }
+        }
+        if (!wide) {
+            Spacer(GlanceModifier.height(Gap))
+            Services(data.services, stacked = false)
         }
     }
-    pending?.let { rows.add(listOf(it)) }
-    return rows
 }
 
-/**
- * Which tiles are worth pixels.
- *
- * Services that aren't set up are dropped — with eight supported integrations and only a few
- * configured, a widget mostly reading "Not set up" is noise that crowds out the numbers that
- * matter. The exception is when NOTHING is configured: then the full list is the most useful
- * thing to show, because it tells you what the app can do.
- */
-internal fun visibleTiles(state: DashboardState): List<DashboardTile> {
-    val configured = state.tiles.filterNot { it.status is TileStatus.NotConfigured }
-    return configured.ifEmpty { state.tiles }
-}
-
-/** Coarse on purpose — a widget only needs to convey "is this stale?", not a precise duration. */
-internal fun relativeAge(generatedAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
-    val minutes = (nowMillis - generatedAtMillis).coerceAtLeast(0L) / 60_000L
-    return when {
-        minutes < 1 -> "just now"
-        minutes < 60 -> "${minutes}m ago"
-        minutes < 60 * 24 -> "${minutes / 60}h ago"
-        else -> "${minutes / (60 * 24)}d ago"
+@Composable
+private fun Volume(volume: StorageVolume, width: Dp, modifier: GlanceModifier) {
+    val fontScale = LocalContext.current.resources.configuration.fontScale
+    val (used, free) = storageLabels(volume, width.value, FOOTER_DETAIL_SP, fontScale)
+    Column(modifier = modifier) {
+        FooterText(volume.name, Foreground, FOOTER_TITLE_SP)
+        Spacer(GlanceModifier.height(BarGap))
+        LinearProgressIndicator(
+            progress = usedFraction(volume),
+            color = ColorProvider(colorFor(storageSeverity(volume))),
+            backgroundColor = ColorProvider(Track),
+            modifier = GlanceModifier.fillMaxWidth().height(BarHeight)
+        )
+        Spacer(GlanceModifier.height(BarGap))
+        Row(modifier = GlanceModifier.fillMaxWidth()) {
+            FooterText(used, Muted, FOOTER_DETAIL_SP, GlanceModifier.defaultWeight())
+            FooterText(free, Muted, FOOTER_DETAIL_SP)
+        }
     }
 }
+
+@Composable
+private fun Services(services: ServicesSection?, stacked: Boolean) {
+    if (services == null) {
+        FooterText("Services unavailable", Muted, FOOTER_TITLE_SP)
+        return
+    }
+    val color = colorFor(servicesSeverity(services))
+    val count = "● ${services.running}/${services.total} containers"
+    val detail = servicesDetail(services)
+    if (stacked) {
+        FooterText(count, color, FOOTER_TITLE_SP)
+        Spacer(GlanceModifier.height(BarGap))
+        FooterText(detail ?: "All running", if (detail == null) Muted else color, FOOTER_DETAIL_SP)
+    } else {
+        FooterText(if (detail == null) count else "$count · $detail", color, FOOTER_TITLE_SP)
+    }
+}
+
+@Composable
+private fun FooterText(text: String, color: Color, sizeSp: Int, modifier: GlanceModifier = GlanceModifier) = Text(
+    text = text,
+    modifier = modifier,
+    maxLines = 1,
+    style = TextStyle(
+        color = ColorProvider(color),
+        fontSize = sizeSp.sp(),
+        fontWeight = if (sizeSp == FOOTER_TITLE_SP) FontWeight.Medium else FontWeight.Normal
+    )
+)
+
+private fun colorFor(severity: Severity): Color = when (severity) {
+    Severity.GOOD -> Green
+    Severity.WARNING -> Amber
+    Severity.DANGER -> Red
+}
+
+private fun Int.sp() = TextUnit(toFloat(), TextUnitType.Sp)
 
 /** GlanceAppWidget is constructed by the framework, so Hilt has to be reached rather than injected. */
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface WidgetEntryPoint {
-    fun dashboardSnapshotStore(): DashboardSnapshotStore
-    fun localPreferencesRepository(): LocalPreferencesRepository
+    fun widgetStore(): WidgetStore
 }

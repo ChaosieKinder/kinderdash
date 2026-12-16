@@ -21,14 +21,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Request
 
-/**
- * One media type's total across every library of that type, already labelled for display.
- *
- * Folded by type rather than listed per section because two show libraries ("TV" and "Anime") are
- * one number to someone glancing at a widget, and a row per section would not fit.
- */
-data class PlexLibraryTally(val label: String, val itemCount: Int)
-
 @Singleton
 class PlexRepository @Inject constructor(
     private val api: PlexApi,
@@ -167,55 +159,6 @@ class PlexRepository @Inject constructor(
         }
     }
 
-    /**
-     * Item counts per media type. The expensive half of Plex, and the reason the slow tier exists.
-     *
-     * Costs one request per section plus the sections list, so it belongs on a daily cadence, not a
-     * refresh cycle. Three things still keep it as cheap as it can be:
-     *  - `X-Plex-Container-Size=0`, so each section replies with its `totalSize` and **no items**;
-     *  - no second `type=4` request per show library, which is what makes [getLibrariesWithSizes] O(2N);
-     *  - sections run in parallel, so the cost is one round trip deep, not N.
-     *
-     * The counts are **series, not episodes**, for a show library: `/library/sections/{key}/all` on
-     * a show section lists shows. Episodes would need the extra request per library for a number
-     * that reads worse at a glance ("12,904") than the one it replaces.
-     */
-    suspend fun getLibraryTallies(instanceId: String): List<PlexLibraryTally> {
-        val payload = api.getLibraries(instanceId = instanceId)
-        val mc = payload["MediaContainer"]?.asObject() ?: return emptyList()
-        val dirs = mc["Directory"]?.asArray() ?: return emptyList()
-
-        val sections = dirs.mapNotNull { d ->
-            val obj = d.asObject() ?: return@mapNotNull null
-            val type = obj["type"]?.asString() ?: return@mapNotNull null
-            val key = obj["key"]?.asString() ?: return@mapNotNull null
-            // Unknown section types are dropped rather than labelled by their raw Plex type — the
-            // widget has no room for a row it cannot name.
-            if (type !in LIBRARY_LABELS) null else type to key
-        }
-
-        val counted = coroutineScope {
-            sections.map { (type, key) ->
-                async {
-                    // A section that errors contributes zero instead of taking the tile with it:
-                    // one unreadable library should not cost you the count of the other four.
-                    val count = runCatching {
-                        val smc = api.getLibrarySize(key = key, instanceId = instanceId)["MediaContainer"]?.asObject()
-                        smc?.get("totalSize")?.asInt() ?: smc?.get("size")?.asInt() ?: 0
-                    }.getOrDefault(0)
-                    type to count
-                }
-            }.map { it.await() }
-        }
-
-        // LIBRARY_LABELS order, not Plex's: the widget should not reshuffle its rows because a
-        // library was renamed. Empty types are dropped — "Photos 0" is a row about nothing.
-        return LIBRARY_LABELS.mapNotNull { (type, label) ->
-            val total = counted.filter { it.first == type }.sumOf { it.second }
-            if (total > 0) PlexLibraryTally(label, total) else null
-        }
-    }
-
     /** Public so callers can get session detail without paying for the full [getDashboard] fan-out. */
     suspend fun getActiveSessions(instanceId: String): List<PlexSession> {
         val payload = api.getActiveSessions(instanceId = instanceId)
@@ -328,22 +271,6 @@ class PlexRepository @Inject constructor(
             "photo" -> "photo.on.rectangle"
             else -> "folder.fill"
         }
-    }
-
-    private companion object {
-        /**
-         * Plex section types worth a row, in the order they should appear, with the label to print.
-         *
-         * "Series" rather than "Shows" because the count is of series and the widget sits next to a
-         * Sonarr calendar that calls them the same thing. Ordered map: iteration order is the
-         * render order.
-         */
-        val LIBRARY_LABELS = linkedMapOf(
-            "movie" to "Movies",
-            "show" to "Series",
-            "artist" to "Artists",
-            "photo" to "Photos"
-        )
     }
 }
 

@@ -75,7 +75,9 @@ fun SettingsScreen(
     val preferredInstanceIdByType by viewModel.preferredInstanceIdByType.collectAsStateWithLifecycle()
     val hiddenServices by viewModel.hiddenServices.collectAsStateWithLifecycle()
     val serviceOrder by viewModel.serviceOrder.collectAsStateWithLifecycle()
-    val widgetTitle by viewModel.widgetTitle.collectAsStateWithLifecycle()
+    val widgetUrl by viewModel.widgetUrl.collectAsStateWithLifecycle()
+    val hasWidgetToken by viewModel.hasWidgetToken.collectAsStateWithLifecycle()
+    val widgetTestState by viewModel.widgetTestState.collectAsStateWithLifecycle()
     val isPinSet by viewModel.isPinSet.collectAsStateWithLifecycle()
 
 
@@ -226,23 +228,12 @@ fun SettingsScreen(
                     modifier = Modifier.padding(top = 16.dp, bottom = 8.dp, start = 8.dp)
                 )
 
-                // Local editing state, committed on each keystroke. Seeded from the stored value
-                // but keyed on it, so an external change is picked up without clobbering typing.
-                var draft by remember(widgetTitle) { mutableStateOf(widgetTitle) }
-
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = {
-                        draft = it
-                        viewModel.setWidgetTitle(it)
-                    },
-                    label = { Text(stringResource(R.string.settings_widget_title_label)) },
-                    supportingText = { Text(stringResource(R.string.settings_widget_title_hint)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                WidgetConnectionFields(
+                    savedUrl = widgetUrl,
+                    hasSavedToken = hasWidgetToken,
+                    testState = widgetTestState,
+                    onSave = viewModel::saveWidgetConnection
                 )
-
             }
 
             // --- THEME SELECTOR ---
@@ -1039,6 +1030,73 @@ private fun ServiceGroupSettingsRow(
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+private fun WidgetConnectionFields(
+    savedUrl: String,
+    hasSavedToken: Boolean,
+    testState: SettingsViewModel.WidgetTestState,
+    onSave: (url: String, token: String) -> Unit
+) {
+    var url by remember(savedUrl) { mutableStateOf(savedUrl) }
+    var token by remember { mutableStateOf("") }
+
+    LaunchedEffect(testState) {
+        if (testState is SettingsViewModel.WidgetTestState.Connected) token = ""
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text(stringResource(R.string.settings_widget_url_label)) },
+            supportingText = { Text(stringResource(R.string.settings_widget_url_hint)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = token,
+            onValueChange = { token = it },
+            label = { Text(stringResource(R.string.settings_widget_token_label)) },
+            supportingText = {
+                Text(
+                    stringResource(
+                        if (hasSavedToken) R.string.settings_widget_token_saved_hint
+                        else R.string.settings_widget_token_hint
+                    )
+                )
+            },
+            singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FilledTonalButton(
+                onClick = { onSave(url, token) },
+                enabled = url.isNotBlank() && (token.isNotBlank() || hasSavedToken) &&
+                    testState !is SettingsViewModel.WidgetTestState.Testing
+            ) {
+                Text(stringResource(R.string.settings_widget_save))
+            }
+            when (testState) {
+                SettingsViewModel.WidgetTestState.Idle -> Unit
+                SettingsViewModel.WidgetTestState.Testing ->
+                    Text(stringResource(R.string.settings_widget_testing))
+                SettingsViewModel.WidgetTestState.Connected ->
+                    Text(stringResource(R.string.settings_widget_connected), color = MaterialTheme.colorScheme.primary)
+                is SettingsViewModel.WidgetTestState.Failed ->
+                    Text(testState.message, color = MaterialTheme.colorScheme.error)
+            }
         }
     }
 }

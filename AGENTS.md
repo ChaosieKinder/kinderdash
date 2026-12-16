@@ -23,6 +23,8 @@ this file replaces it rather than amending it.
 ## Repository layout
 
 - `HomelabAndroid/` — the Android app. **This is the Gradle project root**, not the repo root.
+- `WidgetService/` — .NET 10 minimal API that collects everything the widget shows and serves it as one
+  JSON payload. The widget talks to nothing else.
 - `HomelabSwift/` — inherited iOS app. Out of scope.
 - `docs/`, `apps.json` — upstream leftovers, inert. Don't build on them.
 - `app-version.json` — a template for the opt-in update check. Safe to hand-edit; upstream's rule
@@ -56,8 +58,14 @@ touching logic, networking, parsing, storage or ViewModels. Docs-only changes ne
 Instrumented tests only run with a device attached — if none is, say so rather than claiming they
 passed.
 
-CI (`.github/workflows/ci.yml`) is Android-only and checks: no tracked release binaries, no
-hardcoded update URLs, compile, unit tests, and that instrumented tests still compile.
+The widget service needs the .NET 10 SDK: `dotnet test WidgetService/tests`.
+
+`WidgetRenderTest` inflates the real widget with Robolectric at each target size, fails if anything is
+cut off, and writes PNGs to `app/build/widget-renders/`. **Look at them after any layout change.**
+
+CI (`.github/workflows/ci.yml`) covers Android and the widget service, not iOS. It checks: no tracked
+release binaries, no hardcoded update URLs, compile, unit tests, that instrumented tests still compile,
+and the widget service's tests.
 
 ## Decisions that look wrong without their reasons
 
@@ -76,17 +84,22 @@ Do not "fix" these without reading why:
   that forks of *this* repo don't phone home to us — which is the bug we inherited from upstream.
   Never reintroduce a literal URL; CI fails on it.
 - **Glance stays at 1.1.1.** That is the current stable release; 1.2.0 never shipped past `rc01`.
-  `SizeMode.Responsive` — the API the widget needs — is already in 1.1.x.
+- **The widget uses `SizeMode.Exact`, not `Responsive`.** It must fill the page without scrolling, which
+  needs the real height; `Responsive` only reports the nearest declared size.
+- **The widget's title comes from the service.** The name on it is a real domain, which can't be in this
+  repository.
 
 ## Widget work (the actual goal)
 
 - Target surfaces are a book-style foldable (**10:16 folded, 4:3 open**) and a standard phone.
   Both foldable states are *squarer* than a normal phone, so **lay out square-first and let the
   tall-narrow phone grid be the degraded case** — the opposite of the usual instinct.
-- Build on `SizeMode.Responsive` from the start; retrofitting it is painful.
-- Prefer extending the existing `getSummary()` convention on repositories (see `KomodoRepository`,
-  `UptimeKumaRepository`, `PlexRepository`) over new bespoke data paths. Widget refreshes must stay
-  cheap — never call a heavyweight `getDashboard()` on a refresh cycle.
+- There is **one widget**: download schedule, storage, service status. It **never scrolls**.
+  `SchedulePlanner` decides what fits; Glance silently clips overflow and drops children past the
+  tenth, so anything new needs its height budgeted there.
+- New widget data goes into `WidgetService` and its payload, not into the app's repositories. A refresh
+  is one request, and upstream API keys stay on the server.
+- Keep `WidgetService/src/Contracts.cs` and the app's `WidgetData.kt` in step.
 
 ## Security
 

@@ -1877,13 +1877,7 @@
     <string name="truenas_pool_status">Pool status</string>
     <string name="truenas_no_pools">No pools returned by TrueNAS.</string>
     <string name="truenas_no_disks">No disks returned by TrueNAS.</string>
-    <string name="kinderdash_widget_description">Homelab status at a glance</string>
-    <string name="kinderdash_calendar_widget_description">This week\'s TV, one row per day</string>
-    <string name="kinderdash_uptime_widget_description">How many monitors are up</string>
-    <string name="kinderdash_plex_widget_description">Plex streams and library totals</string>
-    <string name="kinderdash_homeassistant_widget_description">Home Assistant lights and entities</string>
-    <string name="kinderdash_nextcloud_widget_description">Nextcloud storage and files</string>
-    <string name="kinderdash_transmission_widget_description">Transmission torrents and errors</string>
+    <string name="kinderdash_widget_description">Full page: this week\'s downloads, storage and service status</string>
     <string name="service_grafana">Grafana</string>
     <string name="service_home_assistant">Home Assistant</string>
     <string name="service_nextcloud">Nextcloud</string>
@@ -1895,8 +1889,12 @@
     <string name="settings_restore_hidden_title">Show hidden services</string>
     <string name="settings_restore_hidden_subtitle">These are hidden from the home screen and from this list. Tap one to bring it back.</string>
     <string name="settings_widget_label">Home screen widget</string>
-    <string name="settings_widget_title_label">Widget title</string>
-    <string name="settings_widget_title_hint">Shown at the top of the widget. Leave empty for \"Homelab\".</string>
-    <string name="settings_nextcloud_capacity_label">Nextcloud total storage (GB)</string>
-    <string name="settings_nextcloud_capacity_hint">Nextcloud reports free space but not the total, so the storage bar needs this. Leave empty to hide the bar. A value smaller than the reported free space is ignored — but one that is too LARGE cannot be detected and will read as nearly full, so make it accurate.</string>
+    <string name="settings_widget_url_label">Widget service address</string>
+    <string name="settings_widget_url_hint">The https:// address of your widget service.</string>
+    <string name="settings_widget_token_label">Access token</string>
+    <string name="settings_widget_token_hint">The token the widget service was deployed with.</string>
+    <string name="settings_widget_token_saved_hint">A token is saved. Leave empty to keep it.</string>
+    <string name="settings_widget_save">Save and test</string>
+    <string name="settings_widget_testing">Testing…</string>
+    <string name="settings_widget_connected">Connected</string>
 </resources>

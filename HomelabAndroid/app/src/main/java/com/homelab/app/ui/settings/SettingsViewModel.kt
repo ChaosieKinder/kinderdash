@@ -5,6 +5,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.glance.appwidget.updateAll
 import com.homelab.app.widget.KinderDashWidget
 import com.homelab.app.BuildConfig
+import com.homelab.app.data.local.WidgetConnection
+import com.homelab.app.data.local.WidgetStore
+import com.homelab.app.data.remote.WidgetServiceClient
+import com.homelab.app.data.remote.WidgetServiceException
 import com.homelab.app.data.repository.LanguageMode
 import com.homelab.app.data.repository.LocalPreferencesRepository
 import com.homelab.app.data.repository.ServicesRepository
@@ -32,7 +36,9 @@ class SettingsViewModel @Inject constructor(
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
     private val servicesRepository: ServicesRepository,
     private val localPreferencesRepository: LocalPreferencesRepository,
-    private val appIconManager: AppIconManager
+    private val appIconManager: AppIconManager,
+    private val widgetStore: WidgetStore,
+    private val widgetServiceClient: WidgetServiceClient
 ) : ViewModel() {
 
     data class UpdateBannerState(
@@ -148,20 +154,39 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    val widgetTitle: StateFlow<String> = localPreferencesRepository.widgetTitle
-        .stateIn(
-            viewModelScope,
-            SharingStarted.WhileSubscribed(5000),
-            LocalPreferencesRepository.DEFAULT_WIDGET_TITLE
-        )
+    sealed interface WidgetTestState {
+        data object Idle : WidgetTestState
+        data object Testing : WidgetTestState
+        data object Connected : WidgetTestState
+        data class Failed(val message: String) : WidgetTestState
+    }
 
-    fun setWidgetTitle(title: String) {
+    private val _widgetTestState = MutableStateFlow<WidgetTestState>(WidgetTestState.Idle)
+    val widgetTestState: StateFlow<WidgetTestState> = _widgetTestState
+
+    val widgetUrl: StateFlow<String> = widgetStore.url
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    val hasWidgetToken: StateFlow<Boolean> = widgetStore.hasToken
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /** A blank [token] keeps the saved one. Nothing is saved unless the service accepts it. */
+    fun saveWidgetConnection(url: String, token: String) {
+        _widgetTestState.value = WidgetTestState.Testing
         viewModelScope.launch {
-            localPreferencesRepository.setWidgetTitle(title)
-            // Re-render the widget directly rather than enqueuing a refresh: the title comes from
-            // preferences, not from the services, so there is nothing to re-fetch. Without this the
-            // change would not appear until the next 15-minute cycle.
-            runCatching { KinderDashWidget().updateAll(appContext) }
+            _widgetTestState.value = try {
+                val connection = WidgetConnection(
+                    url = url.trim(),
+                    token = token.trim().ifEmpty { widgetStore.connection()?.token.orEmpty() }
+                )
+                val data = widgetServiceClient.fetch(connection)
+                widgetStore.saveConnection(connection)
+                widgetStore.saveData(data)
+                KinderDashWidget().updateAll(appContext)
+                WidgetTestState.Connected
+            } catch (error: WidgetServiceException) {
+                WidgetTestState.Failed(error.message.orEmpty())
+            }
         }
     }
 
