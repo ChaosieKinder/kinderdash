@@ -1,13 +1,10 @@
 package com.homelab.app.widget
 
 import android.content.Context
-import androidx.glance.appwidget.updateAll
 import androidx.hilt.work.HiltWorker
-import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -45,7 +42,7 @@ class DashboardRefreshWorker @AssistedInject constructor(
                 store.saveError(error.message.orEmpty())
             }
         }
-        KinderDashWidget().updateAll(applicationContext)
+        updateAllWidgets(applicationContext)
         // Always success: the next periodic run is the retry, and a tap forces one sooner.
         return Result.success()
     }
@@ -63,20 +60,19 @@ class DashboardRefreshWorker @AssistedInject constructor(
 
         internal const val NOT_SET_UP = "Not set up"
 
+        /** No network constraint: an offline run is what puts "Can't reach server" on the widgets. */
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<DashboardRefreshWorker>(
                 REFRESH_INTERVAL_MINUTES, TimeUnit.MINUTES
-            ).setConstraints(
-                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             ).build()
 
             val workManager = WorkManager.getInstance(context)
             workManager.cancelUniqueWork(RETIRED_SLOW_WORK)
             workManager.enqueueUniquePeriodicWork(
                 PERIODIC_WORK,
-                // KEEP, not UPDATE: re-enqueueing on every widget placement would otherwise reset
-                // the interval each time and delay the next run indefinitely.
-                ExistingPeriodicWorkPolicy.KEEP,
+                // UPDATE keeps the next run's time, so placing a widget doesn't push it back, while an
+                // app update can still change the request.
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request
             )
         }

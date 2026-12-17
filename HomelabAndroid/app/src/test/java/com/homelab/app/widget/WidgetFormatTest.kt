@@ -44,7 +44,8 @@ class WidgetFormatTest {
     @Test
     fun `only sections that stopped updating are called out`() {
         val data = WidgetData("t", 0, storage = StorageSection(stale = true, volumes = emptyList()))
-        assertEquals("Storage out of date", staleNotice(data))
-        assertNull(staleNotice(data.copy(storage = null)))
+        assertEquals("Storage is old", statusNotice(data))
+        assertNull(scheduleNotice(data))
+        assertNull(statusNotice(data.copy(storage = null)))
     }
 }

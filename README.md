@@ -60,7 +60,7 @@ Per Apache 2.0 §4(b), the notable modifications so far:
 | Credential columns encrypted with an Android Keystore AES-256-GCM key | Upstream stored API keys, tokens and passwords as plaintext Room columns |
 | Cloud-backup and device-transfer rules exclude all domains | `allowBackup="false"` does not block D2D transfer on Android 12+, and DataStore lives in the `file` domain, not `sharedpref` |
 | In-app update check moved to `BuildConfig`, empty by default and skipped when unset | It was hardcoded to upstream's repo, so every fork phoned home to its parent and offered a differently-signed APK that could never install |
-| A full-page home-screen widget: download schedule, storage and container status | The reason for the fork |
+| Two home-screen widgets that fill a page together: the download schedule, and storage with container status | The reason for the fork |
 | `WidgetService/`, a small server that collects the widget's data | One request per refresh instead of one per service, and the API keys it needs stay off the phone |
 | Accepted Android Studio's `org.gradle.tooling.parallel` setting | Avoids the tree being dirtied on every sync |
 

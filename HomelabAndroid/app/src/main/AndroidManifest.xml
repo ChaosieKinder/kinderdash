@@ -129,16 +129,29 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- Full-page homelab widget (the reason this fork exists). -->
+        <!-- The home-screen widgets (the reason this fork exists). -->
         <receiver
             android:name=".widget.KinderDashWidgetReceiver"
-            android:exported="false">
+            android:exported="false"
+            android:label="@string/kinderdash_schedule_widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/kinderdash_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.StatusWidgetReceiver"
+            android:exported="false"
+            android:label="@string/kinderdash_status_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/kinderdash_status_widget_info" />
         </receiver>
 
         <!-- WorkManager is initialised from MiaApp (Configuration.Provider) so Hilt can construct

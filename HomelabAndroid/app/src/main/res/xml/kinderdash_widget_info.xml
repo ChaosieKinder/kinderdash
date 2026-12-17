@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  A full home-screen page. 4x5 is a default that common launcher grids can hold; a provider asking
-  for more than the grid has can be left out of the widget picker. Stretch it to fill the page after
+  Most of a home-screen page. 4x5 is a default that common launcher grids can hold; a provider asking
+  for more than the grid has can be left out of the widget picker. Stretch it after
   placing. There is no maxResize, so it can fill an unfolded inner display too.
 
   updatePeriodMillis is 0 because refreshing is WorkManager's job (DashboardRefreshWorker). The
-  framework's own period is at least 30 minutes and ignores network constraints.
+  framework's own period is at least 30 minutes.
 -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="250dp"
@@ -13,7 +13,7 @@
     android:targetCellWidth="4"
     android:targetCellHeight="5"
     android:minResizeWidth="250dp"
-    android:minResizeHeight="320dp"
+    android:minResizeHeight="200dp"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen"
     android:description="@string/kinderdash_widget_description"

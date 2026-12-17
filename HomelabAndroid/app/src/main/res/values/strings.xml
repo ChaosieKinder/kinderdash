@@ -1877,7 +1877,10 @@
     <string name="truenas_pool_status">Pool status</string>
     <string name="truenas_no_pools">No pools returned by TrueNAS.</string>
     <string name="truenas_no_disks">No disks returned by TrueNAS.</string>
-    <string name="kinderdash_widget_description">Full page: this week\'s downloads, storage and service status</string>
+    <string name="kinderdash_schedule_widget_label">KinderDash schedule</string>
+    <string name="kinderdash_widget_description">This week\'s downloads</string>
+    <string name="kinderdash_status_widget_label">KinderDash status</string>
+    <string name="kinderdash_status_widget_description">Storage and container status</string>
     <string name="service_grafana">Grafana</string>
     <string name="service_home_assistant">Home Assistant</string>
     <string name="service_nextcloud">Nextcloud</string>

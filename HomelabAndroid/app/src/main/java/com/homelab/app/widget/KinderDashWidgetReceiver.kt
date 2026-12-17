@@ -1,20 +1,20 @@
 package com.homelab.app.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.updateAll
 
 /**
- * Manifest entry point for the widget. Also owns the refresh schedule's lifecycle, so the periodic
- * work only exists while the widget is actually placed.
+ * Owns the refresh schedule's lifecycle, so the periodic work only exists while a widget is actually
+ * placed. Both widgets draw the same data, so they share one schedule and one request.
  */
-class KinderDashWidgetReceiver : GlanceAppWidgetReceiver() {
-
-    override val glanceAppWidget: GlanceAppWidget = KinderDashWidget()
+abstract class RefreshingWidgetReceiver : GlanceAppWidgetReceiver() {
 
     /**
      * Schedules from here rather than onEnabled, which fires only for the first widget ever placed.
@@ -36,11 +36,28 @@ class KinderDashWidgetReceiver : GlanceAppWidgetReceiver() {
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
-        DashboardRefreshWorker.cancel(context)
+        val manager = AppWidgetManager.getInstance(context)
+        val anyLeft = listOf(KinderDashWidgetReceiver::class.java, StatusWidgetReceiver::class.java)
+            .any { manager.getAppWidgetIds(ComponentName(context, it)).isNotEmpty() }
+        if (!anyLeft) DashboardRefreshWorker.cancel(context)
     }
 }
 
-/** Tap anywhere on the widget to force a refresh. */
+class KinderDashWidgetReceiver : RefreshingWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = KinderDashWidget()
+}
+
+class StatusWidgetReceiver : RefreshingWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = StatusWidget()
+}
+
+/** Redraws every placed widget from stored data. */
+suspend fun updateAllWidgets(context: Context) {
+    KinderDashWidget().updateAll(context)
+    StatusWidget().updateAll(context)
+}
+
+/** Tap anywhere on either widget to force a refresh. */
 class RefreshWidgetAction : ActionCallback {
     override suspend fun onAction(
         context: Context,

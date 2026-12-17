@@ -23,7 +23,7 @@ internal fun storageLabels(volume: StorageVolume, widthDp: Float, textSp: Int, f
 }
 
 /** Width of a typical character as a share of the text size, with a little margin over Roboto's 0.48. */
-private const val AVERAGE_CHAR_WIDTH = 0.52f
+private const val AVERAGE_CHAR_WIDTH = 0.5f
 
 internal fun usedFraction(volume: StorageVolume): Float =
     if (volume.totalBytes <= 0) 0f
@@ -48,12 +48,18 @@ internal fun servicesDetail(services: ServicesSection): String? = when {
     else -> null
 }
 
-/** Sections the service can no longer refresh, or null when everything is current. */
-internal fun staleNotice(data: WidgetData): String? {
-    val stale = buildList {
-        if (data.schedule?.stale == true) add("Schedule")
-        if (data.storage?.stale == true) add("Storage")
-        if (data.services?.stale == true) add("Services")
+/** Says when the service can no longer refresh what a widget shows, or null when it's current. */
+internal fun scheduleNotice(data: WidgetData): String? =
+    if (data.schedule?.stale == true) "Schedule out of date" else null
+
+/** Kept short: the status strip has about 100dp for it. */
+internal fun statusNotice(data: WidgetData): String? {
+    val storage = data.storage?.stale == true
+    val services = data.services?.stale == true
+    return when {
+        storage && services -> "Data is old"
+        storage -> "Storage is old"
+        services -> "Count is old"
+        else -> null
     }
-    return if (stale.isEmpty()) null else stale.joinToString() + " out of date"
 }

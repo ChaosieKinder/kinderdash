@@ -2,8 +2,7 @@ package com.homelab.app.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.glance.appwidget.updateAll
-import com.homelab.app.widget.KinderDashWidget
+import com.homelab.app.widget.updateAllWidgets
 import com.homelab.app.BuildConfig
 import com.homelab.app.data.local.WidgetConnection
 import com.homelab.app.data.local.WidgetStore
@@ -182,7 +181,7 @@ class SettingsViewModel @Inject constructor(
                 val data = widgetServiceClient.fetch(connection)
                 widgetStore.saveConnection(connection)
                 widgetStore.saveData(data)
-                KinderDashWidget().updateAll(appContext)
+                updateAllWidgets(appContext)
                 WidgetTestState.Connected
             } catch (error: WidgetServiceException) {
                 WidgetTestState.Failed(error.message.orEmpty())

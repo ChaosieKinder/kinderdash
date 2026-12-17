@@ -84,7 +84,7 @@ Do not "fix" these without reading why:
   that forks of *this* repo don't phone home to us — which is the bug we inherited from upstream.
   Never reintroduce a literal URL; CI fails on it.
 - **Glance stays at 1.1.1.** That is the current stable release; 1.2.0 never shipped past `rc01`.
-- **The widget uses `SizeMode.Exact`, not `Responsive`.** It must fill the page without scrolling, which
+- **The widget uses `SizeMode.Exact`, not `Responsive`.** It fits the schedule to the page, which
   needs the real height; `Responsive` only reports the nearest declared size.
 - **The widget's title comes from the service.** The name on it is a real domain, which can't be in this
   repository.
@@ -94,9 +94,11 @@ Do not "fix" these without reading why:
 - Target surfaces are a book-style foldable (**10:16 folded, 4:3 open**) and a standard phone.
   Both foldable states are *squarer* than a normal phone, so **lay out square-first and let the
   tall-narrow phone grid be the degraded case** — the opposite of the usual instinct.
-- There is **one widget**: download schedule, storage, service status. It **never scrolls**.
-  `SchedulePlanner` decides what fits; Glance silently clips overflow and drops children past the
-  tenth, so anything new needs its height budgeted there.
+- There are **two widgets** sharing one request: the download schedule, and a title-less strip with storage
+  and the container count. The strip has no update time, so it must say when its numbers are old. Only the
+  schedule may scroll, and only when the week doesn't fit at the smallest text size; **never drop or
+  summarise shows to make it fit**. `SchedulePlanner` decides. Glance silently clips overflow and drops
+  children past the tenth, so anything new outside the schedule needs its height budgeted there.
 - New widget data goes into `WidgetService` and its payload, not into the app's repositories. A refresh
   is one request, and upstream API keys stay on the server.
 - Keep `WidgetService/src/Contracts.cs` and the app's `WidgetData.kt` in step.
